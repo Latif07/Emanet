@@ -1,0 +1,12 @@
+{
+  "name": "emanet",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply emanet --local && wrangler dev --test-scheduled",
+    "test": "node test/e2e.mjs",
+    "deploy": "wrangler d1 migrations apply emanet --remote && wrangler deploy"
+  },
+  "devDependencies": { "wrangler": "^4.0.0" }
+}

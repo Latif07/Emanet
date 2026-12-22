@@ -1,0 +1,478 @@
+import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, randomHex, sameText, sha256, text } from './util.js';
+import * as drive from './drive.js';
+
+const PART = 5 * 1024 * 1024; // R2'nin izin verdiği en küçük parça: kopan bağlantıda en az kayıp
+const DAY = 86400e3;
+const HIDDEN = "status NOT IN ('uploading','deleted','expired')";
+const INLINE = /^(image\/(jpeg|png|gif|webp|heic|heif|avif)|video\/|audio\/|application\/pdf$)/;
+
+const log = (env, user, action, { file, unit, detail = '' } = {}) =>
+  env.DB.prepare('INSERT INTO log(at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?)')
+    .bind(Date.now(), user?.id ?? null, user?.name ?? 'Sistem', action, file?.id ?? null, unit ?? file?.unit_id ?? null, detail || file?.name || '');
+
+/* ---------- oturum ---------- */
+const cookieOf = (req) => /(?:^|;\s*)emanet=([a-f0-9]{64})/.exec(req.headers.get('cookie') || '')?.[1];
+const cookie = (url, value, age) => `emanet=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${age}${url.protocol === 'https:' ? '; Secure' : ''}`;
+
+async function currentUser(env, req) {
+  const c = cookieOf(req);
+  if (!c) return null;
+  return env.DB.prepare(`SELECT u.id,u.username,u.name,u.title,u.role,u.unit_id,u.must_change,n.name unit_name
+    FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN units n ON n.id=u.unit_id
+    WHERE s.token=? AND s.expires>? AND u.active=1`).bind(await sha256(c), Date.now()).first();
+}
+async function startSession(env, url, userId) {
+  const t = randomHex();
+  await env.DB.prepare('INSERT INTO sessions(token,user_id,expires) VALUES(?,?,?)').bind(await sha256(t), userId, Date.now() + 60 * DAY).run();
+  return cookie(url, t, 60 * 86400);
+}
+// Tarayıcı şifreyi 210.000 turluk PBKDF2 ile türetip gönderir (Workers ücretsiz planı 10 ms CPU verir).
+// Sunucu onu tuz ve gizli anahtarla tekrar özetler; ham şifre hiç gelmez, veritabanı tek başına işe yaramaz.
+const passOf = (env, salt, key) => hmac(env.APP_SECRET, `${salt}:${key}`);
+const needKey = (k) => (/^[a-f0-9]{64}$/.test(k || '') ? k : fail(400, 'Şifre okunamadı.'));
+const needUsername = (u) => {
+  const v = String(u || '').trim().toLowerCase();
+  return /^[a-z0-9._-]{3,30}$/.test(v) ? v : fail(400, 'Kullanıcı adı 3-30 karakter olmalı; Türkçe harf ve boşluk olmamalı.');
+};
+
+async function login(env, req, url, b) {
+  const username = String(b.username || '').trim().toLowerCase().slice(0, 40);
+  const ip = req.headers.get('cf-connecting-ip') || 'yerel';
+  const since = Date.now() - 15 * 60e3;
+  const keys = [`u:${username}:${ip}`, `ip:${ip}`];
+  const [a, c] = await env.DB.batch(keys.map((k) => env.DB.prepare('SELECT COUNT(*) n FROM login_fails WHERE key=? AND at>?').bind(k, since)));
+  if (a.results[0].n >= 6 || c.results[0].n >= 40) fail(429, 'Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.');
+  const u = await env.DB.prepare('SELECT id,salt,pass,active FROM users WHERE username=?').bind(username).first();
+  const got = await passOf(env, u?.salt ?? 'yok', needKey(b.key));
+  if (!u || !u.active || !sameText(got, u.pass)) {
+    await env.DB.batch(keys.map((k) => env.DB.prepare('INSERT INTO login_fails(key,at) VALUES(?,?)').bind(k, Date.now())));
+    fail(401, 'Kullanıcı adı veya şifre yanlış.');
+  }
+  await env.DB.prepare('DELETE FROM login_fails WHERE key=?').bind(keys[0]).run();
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
+}
+
+/* ---------- dosyalar ---------- */
+const FILE_SELECT = `SELECT f.*, u.name user_name, n.name unit_name, d.name decided_name, x.name deleted_name
+  FROM files f JOIN users u ON u.id=f.user_id JOIN units n ON n.id=f.unit_id
+  LEFT JOIN users d ON d.id=f.decided_by LEFT JOIN users x ON x.id=f.deleted_by`;
+const keepMs = (env) => +env.KEEP_DAYS * DAY;
+const view = (env, f) => ({
+  id: f.id, name: f.name, mime: f.mime, size: f.size, note: f.note, date: f.event_date, status: f.status, thumb: !!f.has_thumb,
+  unit: f.unit_name, user: f.user_name, userId: f.user_id, at: f.created_at, reason: f.reject_reason,
+  decidedBy: f.decided_name, decidedAt: f.decided_at, deletedBy: f.deleted_name, deletedAt: f.deleted_at,
+  progress: f.status === 'transferring' ? f.drive_offset / f.size : null, replaces: !!f.replaces_id,
+  expires: f.status === 'pending' ? f.created_at + keepMs(env) : f.status === 'deleted' ? (f.drive_id ? f.deleted_at : f.created_at) + keepMs(env) : null,
+});
+async function fileFor(env, user, id) {
+  const f = await env.DB.prepare(`${FILE_SELECT} WHERE f.id=?`).bind(id).first();
+  // Başka birimin dosyası "yok" görünür.
+  if (!f || (user.role !== 'admin' && f.unit_id !== user.unit_id)) fail(404, 'Dosya bulunamadı.');
+  return f;
+}
+const own = async (env, user, id) => {
+  const f = await fileFor(env, user, id);
+  return f.user_id === user.id && f.status === 'uploading' ? f : fail(409, 'Bu yükleme artık açık değil.');
+};
+
+async function initUpload(env, user, b) {
+  const size = Number(b.size);
+  if (!Number.isSafeInteger(size) || size <= 0) fail(400, 'Dosya boş görünüyor.');
+  if (size > +env.MAX_FILE_MB * 1048576) fail(413, `Dosya çok büyük. En fazla ${env.MAX_FILE_MB} MB yüklenebilir.`);
+  if (!/^[a-f0-9]{64}$/.test(b.hash || '')) fail(400, 'Dosya okunamadı.');
+  const unitId = user.role === 'admin' ? Number(b.unit) : user.unit_id;
+  if (!await env.DB.prepare('SELECT 1 FROM units WHERE id=? AND active=1').bind(unitId || 0).first()) fail(400, 'Birim seçin.');
+  const date = b.date || localParts(Date.now(), env.TIMEZONE).date;
+  if (!/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) fail(400, 'Tarih geçersiz.');
+  const mime = /^[\w.+-]+\/[\w.+-]+$/.test(b.mime || '') ? b.mime.toLowerCase() : 'application/octet-stream';
+
+  // Yarım kalmış aynı yükleme varsa oradan devam
+  const half = await env.DB.prepare("SELECT id FROM files WHERE user_id=? AND unit_id=? AND hash=? AND size=? AND status='uploading'").bind(user.id, unitId, b.hash, size).first();
+  if (half) {
+    const { results } = await env.DB.prepare('SELECT n FROM parts WHERE file_id=?').bind(half.id).all();
+    return json({ id: half.id, part: PART, have: results.map((r) => r.n) });
+  }
+  const dup = await env.DB.prepare(`${FILE_SELECT} WHERE f.unit_id=? AND f.hash=? AND f.size=? AND f.status IN ('pending','transferring','approved') ORDER BY f.created_at DESC`).bind(unitId, b.hash, size).first();
+  if (dup && !['keep', 'replace'].includes(b.duplicate)) fail(409, 'Bu dosya daha önce yüklenmiş.', { duplicate: { ...view(env, dup), canReplace: canDelete(user, dup) } });
+  const replaces = dup && b.duplicate === 'replace' ? (canDelete(user, dup) ? dup.id : fail(403, 'Başkasının dosyasını değiştiremezsiniz.')) : null;
+
+  const { used } = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_r2=1').first();
+  if (used + size > +env.MAX_WAITING_MB * 1048576) fail(507, 'Bekleme alanı dolu. Yönetici bekleyen dosyaları onaylayınca yer açılır.');
+
+  const id = crypto.randomUUID();
+  const up = await env.BUCKET.createMultipartUpload('files/' + id, { httpMetadata: { contentType: mime } });
+  await env.DB.prepare(`INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,upload_id,replaces_id,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,'uploading',?,?,?)`)
+    .bind(id, unitId, user.id, cleanName(b.name), mime, size, b.hash, text(b.note, 300), date, up.uploadId, replaces, Date.now()).run();
+  return json({ id, part: PART, have: [] });
+}
+
+async function putPart(env, user, req, id, n) {
+  const f = await own(env, user, id);
+  const count = Math.ceil(f.size / PART);
+  if (n < 1 || n > count) fail(400, 'Parça geçersiz.');
+  const want = n < count ? PART : f.size - PART * (count - 1);
+  if (Number(req.headers.get('content-length')) !== want) fail(400, 'Parça boyutu yanlış.');
+  const p = await env.BUCKET.resumeMultipartUpload('files/' + id, f.upload_id).uploadPart(n, req.body);
+  await env.DB.prepare('INSERT INTO parts(file_id,n,etag) VALUES(?1,?2,?3) ON CONFLICT(file_id,n) DO UPDATE SET etag=?3').bind(id, n, p.etag).run();
+  return json({ ok: true });
+}
+
+async function complete(env, user, id) {
+  const f = await fileFor(env, user, id);
+  if (f.user_id !== user.id) fail(404, 'Dosya bulunamadı.');
+  if (f.status === 'pending') return json({ ok: true }); // yanıt yolda kaybolduysa tekrar çağrı zararsız
+  if (f.status !== 'uploading') fail(409, 'Bu yükleme artık açık değil.');
+  const { results } = await env.DB.prepare('SELECT n partNumber, etag FROM parts WHERE file_id=? ORDER BY n').bind(id).all();
+  if (results.length !== Math.ceil(f.size / PART)) fail(409, 'Eksik parça var.', { code: 'missing' });
+  try {
+    await env.BUCKET.resumeMultipartUpload('files/' + id, f.upload_id).complete(results);
+  } catch (e) {
+    if ((await env.BUCKET.head('files/' + id))?.size !== f.size) throw e;
+  }
+  await env.DB.batch([
+    env.DB.prepare("UPDATE files SET status='pending', created_at=?, upload_id=NULL WHERE id=? AND status='uploading'").bind(Date.now(), id),
+    env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(id),
+    log(env, user, 'yükledi', { file: f }),
+  ]);
+  return json({ ok: true });
+}
+
+async function listFiles(env, user, q) {
+  const w = [], a = [];
+  const add = (sql, ...v) => { w.push(sql); a.push(...v); };
+  if (user.role !== 'admin') add('f.unit_id=?', user.unit_id);
+  else if (q.get('unit')) add('f.unit_id=?', +q.get('unit'));
+  const s = q.get('status');
+  if (s === 'waiting') w.push("f.status IN ('pending','transferring')");
+  else if (s === 'trash') add("f.status='deleted' AND ((f.drive_id IS NOT NULL AND f.deleted_at>?) OR (f.drive_id IS NULL AND f.in_r2=1))", Date.now() - keepMs(env));
+  else w.push('f.' + HIDDEN);
+  if (/^\d{4}$/.test(q.get('year') || '')) add('substr(f.event_date,1,4)=?', q.get('year'));
+  if (q.get('q')) { const like = `%${text(q.get('q'), 60).replace(/[\\%_]/g, '\\$&')}%`; add("(f.name LIKE ? ESCAPE '\\' OR f.note LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\')", like, like, like); }
+  const skip = Math.max(0, +q.get('skip') || 0);
+  const { results } = await env.DB.prepare(`${FILE_SELECT} WHERE ${w.join(' AND ')} ORDER BY f.created_at ${s === 'waiting' ? 'ASC' : 'DESC'}, f.id LIMIT 61 OFFSET ?`).bind(...a, skip).all();
+  return json({ files: results.slice(0, 60).map((f) => ({ ...view(env, f), canDelete: canDelete(user, f) })), more: results.length > 60 });
+}
+
+function parseRange(h, size) {
+  const m = /^bytes=(\d*)-(\d*)$/.exec(h || '');
+  if (!m || (!m[1] && !m[2])) return null;
+  const start = m[1] ? +m[1] : Math.max(0, size - +m[2]);
+  const end = m[1] && m[2] ? Math.min(+m[2], size - 1) : size - 1;
+  return start <= end ? { start, end } : 'bad';
+}
+async function content(env, user, req, id, download) {
+  const f = await fileFor(env, user, id);
+  const range = parseRange(req.headers.get('range'), f.size);
+  if (range === 'bad') return new Response(null, { status: 416, headers: { 'content-range': `bytes */${f.size}` } });
+  const from = range ? range.start : 0, to = range ? range.end : f.size - 1;
+  let body;
+  if (f.status === 'approved' && f.drive_id) {
+    const r = await drive.api(env, `/drive/v3/files/${f.drive_id}?alt=media`, range ? { headers: { range: `bytes=${from}-${to}` } } : {});
+    if (r.status === 404) fail(404, "Dosya Drive'da bulunamadı. Doğrudan Drive'dan silinmiş olabilir.");
+    if (!r.ok) fail(502, 'Dosya Drive\'dan açılamadı.');
+    body = r.body;
+  } else if (['pending', 'transferring', 'deleted'].includes(f.status) && f.in_r2) {
+    body = (await env.BUCKET.get('files/' + id, { range: { offset: from, length: to - from + 1 } }))?.body;
+  }
+  if (!body) fail(404, 'Dosya artık saklanmıyor.');
+  const inline = !download && INLINE.test(f.mime);
+  return new Response(body, {
+    status: range ? 206 : 200,
+    headers: {
+      'content-type': inline ? f.mime : 'application/octet-stream',
+      'content-disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name).replace(/['()*]/g, (c) => '%' + c.charCodeAt(0).toString(16))}`,
+      'content-length': String(to - from + 1), 'accept-ranges': 'bytes', 'cache-control': 'private, max-age=3600', 'x-content-type-options': 'nosniff',
+      ...(range ? { 'content-range': `bytes ${from}-${to}/${f.size}` } : {}),
+    },
+  });
+}
+
+/* ---------- onay ---------- */
+async function approve(env, user, id) {
+  let f = await fileFor(env, user, id);
+  if (f.status === 'approved') return json({ done: true });
+  if (!['pending', 'transferring'].includes(f.status)) fail(409, 'Bu dosya artık onay beklemiyor.');
+  if (!f.drive_session) {
+    const when = new Date(f.created_at).toISOString().slice(0, 10);
+    const session = await drive.openSession(env, f, f.unit_name, [f.note, `Yükleyen: ${f.user_name} (${f.unit_name}), ${when}`, `Onaylayan: ${user.name}`].filter(Boolean).join('\n'));
+    // Aynı anda iki sekmeden onaylanırsa ilk oturum geçerli kalır.
+    await env.DB.prepare("UPDATE files SET status='transferring', drive_session=?, drive_offset=0, decided_by=?, decided_at=? WHERE id=? AND drive_session IS NULL AND status IN ('pending','transferring')")
+      .bind(session, user.id, Date.now(), id).run();
+    return json({ done: false, progress: 0 });
+  }
+  const p = await drive.pushChunk(env, f);
+  if (p.lost) { // oturum adresi ölmüş: baştan
+    await env.DB.prepare('UPDATE files SET drive_session=NULL, drive_offset=0 WHERE id=?').bind(id).run();
+    return json({ done: false, progress: 0 });
+  }
+  if (!p.done) {
+    await env.DB.prepare('UPDATE files SET drive_offset=? WHERE id=?').bind(p.offset, id).run();
+    return json({ done: false, progress: p.offset / f.size });
+  }
+  const won = await env.DB.prepare("UPDATE files SET status='approved', drive_id=?, drive_session=NULL, in_r2=0 WHERE id=? AND status='transferring'").bind(p.driveId, id).run();
+  if (won.meta.changes) {
+    await log(env, user, 'onayladı', { file: f }).run();
+    await env.BUCKET.delete('files/' + id);
+    if (f.replaces_id) {
+      const old = await env.DB.prepare(`${FILE_SELECT} WHERE f.id=?`).bind(f.replaces_id).first();
+      if (old && ['pending', 'approved'].includes(old.status)) {
+        // Yeni dosya güvende; eskisi silinemezse kayıtta görünsün, onay bozulmasın.
+        await trash(env, user, old, 'yenisiyle değiştirildi').catch((e) => log(env, user, 'eskisini silemedi', { file: old, detail: `${old.name}: ${e.message}` }).run());
+      }
+    }
+  }
+  return json({ done: true });
+}
+
+async function reject(env, user, id, reason) {
+  const f = await fileFor(env, user, id);
+  const r = await env.DB.prepare("UPDATE files SET status='rejected', reject_reason=?, decided_by=?, decided_at=?, in_r2=0, has_thumb=0 WHERE id=? AND status='pending'").bind(text(reason, 300), user.id, Date.now(), id).run();
+  if (!r.meta.changes) fail(409, 'Bu dosya artık onay beklemiyor.');
+  await env.BUCKET.delete(['files/' + id, 'thumbs/' + id]);
+  await log(env, user, 'geri çevirdi', { file: f, detail: f.name + (reason ? `: ${text(reason, 300)}` : '') }).run();
+  return json({ ok: true });
+}
+
+/* ---------- silme ---------- */
+function canDelete(user, f) {
+  return ['pending', 'approved'].includes(f.status) && (user.role === 'admin' || f.user_id === user.id);
+}
+async function trash(env, user, f, why = '') {
+  if (f.drive_id) await drive.setTrashed(env, f.drive_id, true);
+  const r = await env.DB.prepare("UPDATE files SET status='deleted', deleted_at=?, deleted_by=? WHERE id=? AND status=?").bind(Date.now(), user.id, f.id, f.status).run();
+  if (!r.meta.changes) fail(409, 'Dosyanın durumu değişmiş. Sayfayı yenileyin.');
+  await log(env, user, 'sildi', { file: f, detail: f.name + (why ? ` (${why})` : '') }).run();
+}
+async function restore(env, user, id) {
+  const f = await fileFor(env, user, id);
+  if (f.status !== 'deleted') fail(409, 'Bu dosya çöp kutusunda değil.');
+  if (f.drive_id) {
+    if (!await drive.setTrashed(env, f.drive_id, false)) fail(410, 'Dosya Drive çöp kutusundan kalıcı silinmiş, geri alınamıyor.');
+  } else if (!f.in_r2) fail(410, 'Dosyanın süresi dolmuş, geri alınamıyor.');
+  await env.DB.batch([
+    env.DB.prepare("UPDATE files SET status=?, deleted_at=NULL, deleted_by=NULL WHERE id=? AND status='deleted'").bind(f.drive_id ? 'approved' : 'pending', id),
+    log(env, user, 'geri aldı', { file: f }),
+  ]);
+  return json({ ok: true });
+}
+
+/* ---------- yönetici ---------- */
+async function summary(env) {
+  const until = lastEvening(Date.now(), env.TIMEZONE);
+  const since = +(await drive.getSetting(env, 'summary_ack') || 0);
+  const { results } = await env.DB.prepare("SELECT l.at,l.user_name user,l.detail,n.name unit FROM log l LEFT JOIN units n ON n.id=l.unit_id WHERE l.action='sildi' AND l.at>? AND l.at<=? ORDER BY l.at DESC LIMIT 100").bind(since, until).all();
+  return { until, items: results };
+}
+async function report(env, year) {
+  if (!/^20\d\d$/.test(year || '')) year = localParts(Date.now(), env.TIMEZONE).date.slice(0, 4);
+  const [units, counts, years] = await env.DB.batch([
+    env.DB.prepare('SELECT id,name FROM units WHERE active=1 ORDER BY id'),
+    env.DB.prepare(`SELECT unit_id, CAST(substr(event_date,6,2) AS INTEGER) m, COUNT(*) n FROM files WHERE status IN ('pending','transferring','approved') AND substr(event_date,1,4)=? GROUP BY unit_id,m`).bind(year),
+    env.DB.prepare("SELECT DISTINCT substr(event_date,1,4) y FROM files WHERE " + HIDDEN + ' ORDER BY y DESC'),
+  ]);
+  return json({
+    year, now: localParts(Date.now(), env.TIMEZONE).date, years: [...new Set([year, ...years.results.map((r) => r.y)])].sort().reverse(),
+    units: units.results.map((u) => ({ ...u, months: Array.from({ length: 12 }, (_, i) => counts.results.find((c) => c.unit_id === u.id && c.m === i + 1)?.n || 0) })),
+  });
+}
+async function saveUser(env, me, id, b) {
+  const name = text(b.name, 60) || fail(400, 'Ad soyad yazın.');
+  const role = b.role === 'admin' ? 'admin' : 'user';
+  const unit = role === 'admin' ? null : (await env.DB.prepare('SELECT id FROM units WHERE id=? AND active=1').bind(+b.unit || 0).first())?.id ?? fail(400, 'Birim seçin.');
+  if (!id) {
+    const username = needUsername(b.username), salt = randomHex(16);
+    if (await env.DB.prepare('SELECT 1 FROM users WHERE username=?').bind(username).first()) fail(409, 'Bu kullanıcı adı alınmış.');
+    await env.DB.batch([
+      env.DB.prepare('INSERT INTO users(username,name,title,role,unit_id,salt,pass,created_at) VALUES(?,?,?,?,?,?,?,?)').bind(username, name, text(b.title, 60), role, unit, salt, await passOf(env, salt, needKey(b.key)), Date.now()),
+      log(env, me, 'kullanıcı ekledi', { detail: `${name} (${username})` }),
+    ]);
+  } else {
+    if (id === me.id && role !== 'admin') fail(400, 'Kendi yöneticiliğinizi kaldıramazsınız.');
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET name=?,title=?,role=?,unit_id=? WHERE id=?').bind(name, text(b.title, 60), role, unit, id),
+      log(env, me, 'kullanıcı düzenledi', { detail: name }),
+    ]);
+  }
+  return json({ ok: true });
+}
+
+async function admin(env, me, req, url, path, b) {
+  const m = req.method;
+  let x;
+  if (m === 'GET' && path === '/overview') {
+    const w = await env.DB.prepare("SELECT COUNT(*) n FROM files WHERE status IN ('pending','transferring')").first();
+    const s = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_r2=1').first();
+    return json({ waiting: w.n, used: s.used, limit: +env.MAX_WAITING_MB * 1048576, google: await drive.getSetting(env, 'google_email'), summary: await summary(env) });
+  }
+  if (m === 'POST' && path === '/summary/ack') { await drive.setSetting(env, 'summary_ack', String(Math.min(+b.until || 0, Date.now()))); return json({ ok: true }); }
+  if (m === 'GET' && path === '/report') return report(env, url.searchParams.get('year'));
+  if (m === 'GET' && path === '/log') {
+    const { results } = await env.DB.prepare('SELECT l.id,l.at,l.user_name user,l.action,l.detail,n.name unit FROM log l LEFT JOIN units n ON n.id=l.unit_id WHERE l.id<? ORDER BY l.id DESC LIMIT 80').bind(+url.searchParams.get('before') || Number.MAX_SAFE_INTEGER).all();
+    return json({ log: results });
+  }
+  if (m === 'GET' && path === '/users') {
+    const { results } = await env.DB.prepare('SELECT u.id,u.username,u.name,u.title,u.role,u.unit_id unitId,n.name unit,u.active FROM users u LEFT JOIN units n ON n.id=u.unit_id ORDER BY u.active DESC,u.role,n.id,u.name').all();
+    return json({ users: results });
+  }
+  if (m === 'POST' && path === '/users') return saveUser(env, me, 0, b);
+  if (m === 'POST' && (x = /^\/users\/(\d+)$/.exec(path))) return saveUser(env, me, +x[1], b);
+  if (m === 'POST' && (x = /^\/users\/(\d+)\/(password|active)$/.exec(path))) {
+    const id = +x[1], u = await env.DB.prepare('SELECT name FROM users WHERE id=?').bind(id).first() || fail(404, 'Kullanıcı bulunamadı.');
+    if (id === me.id) fail(400, 'Bunu kendi hesabınızda yapamazsınız.');
+    const salt = randomHex(16);
+    await env.DB.batch([
+      x[2] === 'password'
+        ? env.DB.prepare('UPDATE users SET salt=?,pass=?,must_change=1 WHERE id=?').bind(salt, await passOf(env, salt, needKey(b.key)), id)
+        : env.DB.prepare('UPDATE users SET active=? WHERE id=?').bind(b.active ? 1 : 0, id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id),
+      log(env, me, x[2] === 'password' ? 'şifre sıfırladı' : b.active ? 'hesabı açtı' : 'hesabı kapattı', { detail: u.name }),
+    ]);
+    return json({ ok: true });
+  }
+  if (m === 'POST' && (x = /^\/units(?:\/(\d+))?$/.exec(path))) {
+    const name = cleanName(text(b.name, 40));
+    if (!text(b.name, 40)) fail(400, 'Birim adı yazın.');
+    if (await env.DB.prepare('SELECT 1 FROM units WHERE name=? AND id<>?').bind(name, +x[1] || 0).first()) fail(409, 'Bu birim zaten var.');
+    if (x[1] && b.active === false && await env.DB.prepare('SELECT 1 FROM users WHERE unit_id=? AND active=1').bind(+x[1]).first()) fail(409, 'Bu birimde açık hesap var. Önce kullanıcıları başka birime alın veya kapatın.');
+    await env.DB.batch([
+      x[1] ? env.DB.prepare('UPDATE units SET name=?,active=? WHERE id=?').bind(name, b.active === false ? 0 : 1, +x[1]) : env.DB.prepare('INSERT INTO units(name) VALUES(?)').bind(name),
+      log(env, me, x[1] ? 'birim düzenledi' : 'birim ekledi', { detail: name }),
+    ]);
+    return json({ ok: true });
+  }
+  if (m === 'POST' && path === '/google/start') {
+    if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) fail(409, 'Google anahtarları sunucuya henüz eklenmemiş. Kurulum belgesindeki 2. adıma bakın.');
+    const state = randomHex(16);
+    await drive.setSetting(env, 'google_state', JSON.stringify({ state, user: me.id, exp: Date.now() + 10 * 60e3 }));
+    return json({ url: drive.authUrl(env, url, state) });
+  }
+  if (m === 'POST' && (x = /^\/files\/([\w-]{36})\/(approve|reject|restore)$/.exec(path))) {
+    return x[2] === 'approve' ? approve(env, me, x[1]) : x[2] === 'reject' ? reject(env, me, x[1], b.reason) : restore(env, me, x[1]);
+  }
+  return fail(404, 'Bulunamadı.');
+}
+
+async function route(req, env, url) {
+  const path = url.pathname.slice(4), m = req.method;
+  if (!env.APP_SECRET || env.APP_SECRET.length < 32) fail(500, 'Sunucuda APP_SECRET ayarlanmamış.');
+  // Başka siteden gelen form/istek bu başlığı ekleyemez.
+  if (m !== 'GET' && req.headers.get('x-emanet') !== '1') fail(403, 'Geçersiz istek.');
+  const isJson = (req.headers.get('content-type') || '').startsWith('application/json');
+  const b = m === 'POST' && isJson ? (await req.json().catch(() => null)) || {} : {};
+  let x;
+
+  if (path === '/setup') {
+    const empty = !await env.DB.prepare('SELECT 1 FROM users LIMIT 1').first();
+    if (m === 'GET') return json({ needed: empty });
+    if (!empty) fail(409, 'Kurulum zaten yapılmış.');
+    if (!env.SETUP_KEY || !sameText(await sha256(String(b.setup || '')), await sha256(env.SETUP_KEY))) fail(403, 'Kurulum anahtarı yanlış.');
+    const salt = randomHex(16), username = needUsername(b.username), name = text(b.name, 60) || fail(400, 'Ad soyad yazın.');
+    const u = await env.DB.prepare("INSERT INTO users(username,name,title,role,salt,pass,must_change,created_at) VALUES(?,?,'Yönetici','admin',?,?,0,?) RETURNING id").bind(username, name, salt, await passOf(env, salt, needKey(b.key)), Date.now()).first();
+    return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
+  }
+  if (m === 'POST' && path === '/login') return login(env, req, url, b);
+
+  const me = await currentUser(env, req);
+  if (!me) fail(401, 'Oturum açın.');
+  if (m === 'GET' && path === '/me') {
+    const { results } = await env.DB.prepare('SELECT id,name,active FROM units ORDER BY id').all();
+    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change }, units: me.role === 'admin' ? results : [], today: localParts(Date.now(), env.TIMEZONE).date });
+  }
+  if (m === 'POST' && path === '/logout') {
+    await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await sha256(cookieOf(req))).run();
+    return json({ ok: true }, 200, { 'set-cookie': cookie(url, '', 0) });
+  }
+  if (m === 'POST' && path === '/password') {
+    const cur = await env.DB.prepare('SELECT salt,pass FROM users WHERE id=?').bind(me.id).first();
+    if (!sameText(await passOf(env, cur.salt, needKey(b.old)), cur.pass)) fail(403, 'Eski şifre yanlış.');
+    if (b.old === b.key) fail(400, 'Yeni şifre eskisinden farklı olmalı.');
+    const salt = randomHex(16);
+    await env.DB.batch([
+      env.DB.prepare('UPDATE users SET salt=?,pass=?,must_change=0 WHERE id=?').bind(salt, await passOf(env, salt, needKey(b.key)), me.id),
+      env.DB.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').bind(me.id, await sha256(cookieOf(req))),
+    ]);
+    return json({ ok: true });
+  }
+  if (me.must_change) fail(403, 'Önce şifrenizi değiştirin.', { code: 'password' });
+
+  if (m === 'GET' && path === '/google/callback') {
+    if (me.role !== 'admin') fail(403, 'Yetkiniz yok.');
+    const st = JSON.parse(await drive.getSetting(env, 'google_state') || '{}');
+    let result = 'ok';
+    try {
+      if (!st.state || st.state !== url.searchParams.get('state') || st.user !== me.id || st.exp < Date.now()) fail(400, 'Bağlantı isteğinin süresi dolmuş. Tekrar deneyin.');
+      await env.DB.prepare("DELETE FROM settings WHERE k='google_state'").run();
+      if (!url.searchParams.get('code')) fail(400, 'Google izni verilmedi.');
+      const email = await drive.connect(env, url, url.searchParams.get('code'));
+      await log(env, me, 'Google Drive bağladı', { detail: email }).run();
+    } catch (e) { if (!(e instanceof HttpError)) throw e; result = e.message; }
+    return Response.redirect(`${url.origin}/?google=${encodeURIComponent(result)}`, 302);
+  }
+  if (path.startsWith('/admin/')) {
+    if (me.role !== 'admin') fail(403, 'Yetkiniz yok.');
+    return admin(env, me, req, url, path.slice(6), b);
+  }
+  if (path === '/files') {
+    if (m === 'GET') return listFiles(env, me, url.searchParams);
+    if (m === 'POST') return initUpload(env, me, b);
+  }
+  if ((x = /^\/files\/([\w-]{36})(?:\/(\w+))?(?:\/(\d+))?$/.exec(path))) {
+    const [, id, act, n] = x;
+    if (m === 'PUT' && act === 'parts') return putPart(env, me, req, id, +n);
+    if (m === 'PUT' && act === 'thumb') {
+      await own(env, me, id);
+      if (!(+req.headers.get('content-length') <= 200000)) fail(413, 'Önizleme çok büyük.');
+      await env.BUCKET.put('thumbs/' + id, req.body, { httpMetadata: { contentType: 'image/jpeg' } });
+      await env.DB.prepare('UPDATE files SET has_thumb=1 WHERE id=?').bind(id).run();
+      return json({ ok: true });
+    }
+    if (m === 'POST' && act === 'complete') return complete(env, me, id);
+    if (m === 'GET' && act === 'content') return content(env, me, req, id, url.searchParams.has('download'));
+    if (m === 'GET' && act === 'thumb') {
+      await fileFor(env, me, id);
+      const o = await env.BUCKET.get('thumbs/' + id) || fail(404, 'Önizleme yok.');
+      return new Response(o.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-content-type-options': 'nosniff' } });
+    }
+    if (m === 'DELETE' && !act) {
+      const f = await fileFor(env, me, id);
+      if (!canDelete(me, f)) fail(403, 'Bu dosyayı silemezsiniz.');
+      await trash(env, me, f);
+      return json({ ok: true });
+    }
+  }
+  return fail(404, 'Bulunamadı.');
+}
+
+/** Her gece: süresi dolan bekleyenleri ve yarım yüklemeleri temizler. */
+async function nightly(env) {
+  const now = Date.now();
+  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_r2=1 AND
+    ((status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?)) LIMIT 150`).bind(now - keepMs(env), now - 5 * DAY).all();
+  for (const f of results) {
+    if (f.status === 'uploading') await env.BUCKET.resumeMultipartUpload('files/' + f.id, f.upload_id).abort().catch(() => {});
+    await env.BUCKET.delete(['files/' + f.id, 'thumbs/' + f.id]);
+    await env.DB.batch([
+      env.DB.prepare("UPDATE files SET in_r2=0, has_thumb=0, status='expired' WHERE id=?").bind(f.id),
+      env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(f.id),
+      ...(f.status === 'pending' ? [log(env, null, 'süresi doldu', { file: f, detail: `${f.name}: ${env.KEEP_DAYS} gün onaylanmadı` })] : []),
+    ]);
+  }
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now),
+    env.DB.prepare('DELETE FROM login_fails WHERE at<?').bind(now - DAY),
+  ]);
+}
+
+export default {
+  async fetch(req, env) {
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
+    try { return await route(req, env, url); } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);
+      console.error(e.stack || e);
+      return json({ error: 'Beklenmeyen bir hata oldu. Tekrar deneyin.' }, 500);
+    }
+  },
+  async scheduled(_, env) { await nightly(env); },
+};

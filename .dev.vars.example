@@ -1,0 +1,5 @@
+# Yerelde .dev.vars olarak kopyalayın. Canlıda: wrangler secret put <AD>
+APP_SECRET=en-az-32-karakter-rastgele-metin
+SETUP_KEY=ilk-yonetici-kurulum-anahtari
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
