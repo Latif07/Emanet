@@ -136,7 +136,9 @@ export function meetingPages({ S, go, modal, form, field }) {
       : { id: crypto.randomUUID(), unit: isAdmin() ? '' : S.me.unitId, date: S.today, attendees: '', agenda: '', notes: '', decisions: [] };
     let draft = loadDraft(id);
     if (draft && server && draft.rev !== server.rev) {
-      const keep = await choose('Tutanak sunucuda değişmiş', 'Bu telefonda eski halinden bir taslak var.', [[false, 'Güncel halini aç', 'main'], [true, 'Taslağımı kullan']]);
+      // closing the dialog (Escape, back button) must not count as "throw my draft away": ask again
+      let keep = null;
+      while (keep === null || keep === undefined) keep = await choose('Tutanak sunucuda değişmiş', 'Bu telefonda eski halinden bir taslak var.', [[false, 'Güncel halini aç', 'main'], [true, 'Taslağımı kullan']]);
       if (keep) {
         draft.rev = server.rev;
         // a decision marked done in the meantime stays marked

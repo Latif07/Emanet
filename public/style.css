@@ -66,7 +66,8 @@ summary{min-height:44px;line-height:44px;cursor:pointer}
   @page{size:A4;margin:14mm}
   :root{color-scheme:light}
   body{background:#fff;color:#000;font-size:10pt;-webkit-print-color-adjust:exact;print-color-adjust:exact}
-  .head,nav,#toast,dialog,main>:not(.print){display:none!important}
+  #toast,dialog{display:none!important}
+  body:has(.print) .head,body:has(.print) nav,main:has(>.print)>:not(.print){display:none!important}
   main{display:block;max-width:none;margin:0;padding:0}
   .print{display:block}
   .print h1{background:#0b8560;color:#fff;text-align:center;font-size:15pt;padding:8mm 4mm;margin-left:30%}

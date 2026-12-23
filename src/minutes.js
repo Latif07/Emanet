@@ -160,8 +160,8 @@ export async function minuteAdminRoute(env, user, id, action, b) {
   if (b.rev !== m.rev) fail(409, STALE, { code: 'stale' });
   const approve = action === 'approve';
   const reason = approve ? null : field(b.reason, 300, 'Sebep') || fail(400, 'Geri çevirme sebebini yazın.');
-  const r = await env.DB.prepare("UPDATE minutes SET status=?, reject_reason=?, decided_by=?, decided_at=? WHERE id=? AND rev=? AND status='pending'")
-    .bind(approve ? 'approved' : 'rejected', reason, user.id, Date.now(), id, m.rev).run();
+  const r = await env.DB.prepare("UPDATE minutes SET status=?, reject_reason=?, decided_by=?, decided_at=?, rev=? WHERE id=? AND rev=? AND status='pending'")
+    .bind(approve ? 'approved' : 'rejected', reason, user.id, Date.now(), randomHex(16), id, m.rev).run(); // new rev: an edit in flight cannot undo this
   if (!r.meta.changes) fail(409, STALE, { code: 'stale' });
   await log(env, user, approve ? 'tutanak onayladı' : 'tutanak geri çevirdi', { unit: m.unit_id, detail: m.meeting_date + (reason ? `: ${reason}` : '') }).run();
   return json({ ok: true });
