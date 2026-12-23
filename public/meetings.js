@@ -200,12 +200,15 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       return true;
     }
     const jump = (step, patch = {}) => { setView({ step, ret: true, ...patch }, true); draw(); };
+    let moved = 0, sending = false;
+    const tooSoon = () => { if (Date.now() - moved < 500) return true; moved = Date.now(); return false; }; // a double tap must not move twice
     function forward() {
-      const v = view(); if (!check(v.step)) return;
+      const v = view(); if (!check(v.step) || tooSoon()) return;
       if (v.ret && v.d > v.base) return history.back(); // opened from the review: return to it
       setView({ step: v.step + 1, ret: false }, true); draw();
     }
     function back() {
+      if (tooSoon()) return;
       const v = view(); if (v.d > v.base) return history.back();
       setView({ step: v.step - 1 }); draw();
     }
@@ -302,16 +305,18 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     }
 
     async function send(e) {
+      if (sending) return;
       const submit = e.currentTarget;
       for (const step of [1, 3]) if (!check(step)) { if (step === 1) jump(1); else jump(3); return; }
-      submit.disabled = true;
+      submit.disabled = sending = true;
       const from = leave();
       try {
         const r = await call(id ? `/minutes/${id}` : '/minutes', { body: draft });
         sent = true; dropDraft(id); toast(approved ? 'Kaydedildi.' : 'Tutanak onaya gönderildi.');
         if (alive()) leaveTo(from, 'minute', r.id);
       } catch (err) {
-        submit.disabled = false;
+        submit.disabled = sending = false;
+        draw();
         if (err.status === 401) return toast('Oturumunuz kapanmış. Taslak saklandı; sayfayı yenileyip tekrar giriş yapın.');
         toast(err.message);
         if (!alive()) return;
@@ -328,7 +333,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       const v = view(), step = v.step || 1;
       const primary = step < 4
         ? h('button', { type: 'button', class: 'btn main next', onclick: forward }, v.ret ? 'Kaydet ve gözden geçir' : 'Kaydet ve devam et', icon('next'))
-        : h('button', { type: 'button', class: 'btn main next', onclick: send }, approved ? 'Kaydet' : 'Onaya gönder');
+        : h('button', { type: 'button', class: 'btn main next', disabled: sending, onclick: send }, approved ? 'Kaydet' : 'Onaya gönder');
       root.replaceChildren(
         h('div', { class: 'prog', 'aria-hidden': 'true' }, ...STEPS.map((_, i) => h('span', { class: i < step ? 'on' : '' }))),
         h('p', { class: 'soft' }, `${step}. adım / 4 · ${STEPS[step - 1]}`),

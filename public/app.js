@@ -78,12 +78,16 @@ addEventListener('popstate', (e) => {
 const meetings = meetingPages({ S, go, leaveTo, modal, form, field, view: () => cur, setView, watchView: (fn) => { onView = fn; } });
 
 /* ---------- iskelet ---------- */
+let signedIn = 0;
 async function start() {
   let r;
   try { r = await call('/me'); } catch (e) {
     if (e.status !== 401) return gate('Bağlanılamadı', e.message, h('button', { class: 'btn main', onclick: start }, 'Tekrar dene'));
     return (await call('/setup')).needed ? setupPage() : loginPage();
   }
+  // Someone else signing in on the same page (expired session) must not inherit cached screens or the upload queue
+  if (signedIn && signedIn !== r.user.id) { history.replaceState(null, '', '/'); return location.reload(); }
+  signedIn = r.user.id;
   S.me = r.user; S.units = r.units; S.today = r.today;
   if (S.me.mustChange) return gate('Yeni şifre belirleyin', 'İlk girişte size verilen şifreyi değiştirin.', passwordForm(start));
   const g = new URLSearchParams(location.search).get('google');
@@ -99,6 +103,8 @@ async function start() {
   return render();
 }
 async function render() {
+  // Old history entries can point at admin screens
+  if (!isAdmin() && ADMIN_SCREENS.includes(cur.tab)) { cur = { tab: 'home', arg: null, d: cur.d }; history.replaceState(cur, '', hashOf(cur)); }
   const { tab, arg } = cur;
   onView = null; queueBox = null; uploadNote = null;
   main = h('main', { class: tab === 'home' ? 'home' : '' }, h('p', { class: 'empty' }, 'Yükleniyor'));
