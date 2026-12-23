@@ -5,7 +5,7 @@ import { meetingPages } from './meetings.js';
 const app = document.getElementById('app');
 const S = { me: null, units: [], board: null, today: '', over: null };
 const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write'];
-const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings'];
+const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings', 'roster', 'logo'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
 const uploader = new Uploader(() => { drawQueue(); drawUploadNote(); });
@@ -118,7 +118,7 @@ async function render() {
     if (isAdmin()) S.over = await call('/admin/overview');
     if (!alive()) return;
     const pages = { home: homePage, upload: uploadPage, archive: archivePage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage,
-      users: usersPage, units: unitsPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
+      users: usersPage, units: unitsPage, roster: rosterPage, logo: logoPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
     const page = await pages[tab](arg, alive);
     if (alive()) main.replaceChildren(...page.filter(Boolean));
   } catch (e) {
@@ -128,7 +128,7 @@ async function render() {
 }
 // The second way out of a screen, next to "Ana sayfa".
 const UP = { files: ['archive', 'Arşiv'], minutes: ['archive', 'Arşiv'], minute: ['minutes', 'Tutanaklar'],
-  report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'] };
+  report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'], roster: ['manage', 'Yönetim'], logo: ['manage', 'Yönetim'] };
 function drawShell() {
   if (cur.tab === 'home') return app.replaceChildren(main);
   const up = UP[cur.tab];
@@ -346,6 +346,8 @@ async function managePage() {
     row('file', 'Birim raporu', () => go('report'), { sub: 'Aylara göre dosya sayısı', cls: 'big' }),
     row('user', 'Kullanıcılar', () => go('users'), { sub: 'Hesaplar ve şifreler', cls: 'big' }),
     row('sliders', 'Birimler', () => go('units'), { cls: 'big' }),
+    row('done', 'Görev listesi', () => go('roster'), { sub: 'ŞYK yoklaması ve raporu', cls: 'big' }),
+    row('eye', 'Rapor logosu', () => go('logo'), { sub: 'Toplantı raporunun logosu', cls: 'big' }),
     row('folder', 'Çöp kutusu', () => go('trash'), { sub: 'Silinen dosyaları geri alın', cls: 'big' }),
     row('calendar', 'Kayıt defteri', () => go('log'), { sub: 'Kim ne yaptı', cls: 'big' }),
     row('upload', 'Google Drive', () => go('settings'), { sub: S.over.google ? 'Bağlı' : 'Bağlı değil', cls: 'big' })];
@@ -376,6 +378,38 @@ async function unitsPage() {
     u ? h('p', { class: 'soft' }, "Yeni ad, Drive'da daha önce açılmış klasörün adını değiştirmez.") : null,
     u ? h('button', { class: 'btn bad', onclick: async () => { try { await call('/admin/units/' + u.id, { body: { name: u.name, active: !u.active } }); d.close(); go('units'); } catch (e) { toast(e.message); } } }, u.active ? 'Birimi kapat' : 'Birimi aç') : null, h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç')); };
   return [h('h1', {}, 'Birimler'), h('button', { class: 'btn main', onclick: () => edit() }, icon('plus'), 'Birim ekle'), h('div', { class: 'list' }, ...S.units.map((u) => h('button', { class: 'item', onclick: () => edit(u) }, h('div', { class: 'body name' }, u.name), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
+}
+// The posts of the branch board, as the meeting report lists them. No names are built in.
+const POSTS = ['Başkanı', 'Teşkilatlanma Başkanı & Başkan Yrd.', 'Eğitim Başkanı', 'İrşad Başkanı', 'Dış İlişkiler Başkanı', 'Kurumsal İletişim Başkanı', 'İnsani Yardım ve Sosyal Hizmetler Başkanı', 'Kadınlar Teşkilatı Başkanı', 'Gençlik Teşkilatı Başkanı', 'Kadınlar Gençlik Teşkilatı Başkanı', 'Muhasebe Başkanı', 'Sekreteri', 'İdari İşler Başkanı', 'Hac-Umre ve Seyahat İşleri Başkanı', 'Genel Merkez Üyelik Başkanı', 'Cenaze Hizmetleri Başkanı', 'Ev Sohbetleri Başkanı', 'İhsan Sohbetleri Başkanı', 'Basın Yayın Başkanı'].map((p) => `Şube ${p}`);
+async function rosterPage() {
+  const { rows } = await call('/admin/roster');
+  const save = async (next) => { try { await call('/admin/roster', { body: { rows: next } }); go('roster'); return true; } catch (e) { toast(e.message); return false; } };
+  const edit = (i) => {
+    const r = rows[i] || { title: '', name: '' };
+    const move = (by) => { const next = [...rows]; [next[i], next[i + by]] = [next[i + by], next[i]]; d.close(); save(next); };
+    const d = modal(h('h2', {}, rows[i] ? 'Görevi düzenle' : 'Görev ekle'), form([field('Görev', { name: 'title', required: true, maxlength: 80, value: r.title }), field('Ad soyad (boş olabilir)', { name: 'name', maxlength: 80, value: r.name })], 'Kaydet', async (v) => {
+      const next = [...rows]; next[i] = { title: v.title, name: v.name }; if (await save(next)) d.close();
+    }), i > 0 && rows[i] ? h('button', { class: 'btn', onclick: () => move(-1) }, 'Yukarı taşı') : null, i < rows.length - 1 ? h('button', { class: 'btn', onclick: () => move(1) }, 'Aşağı taşı') : null,
+    rows[i] ? h('button', { class: 'btn bad', onclick: async () => { if (await ask('Bu görev listeden çıkarılsın mı?', 'Listeden çıkar')) { d.close(); save(rows.filter((_, n) => n !== i)); } } }, 'Listeden çıkar') : null,
+    h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
+  };
+  return [h('h1', {}, 'Görev listesi'), h('p', { class: 'soft' }, 'ŞYK yoklaması ve toplantı raporu bu sırayla çıkar. Değişiklik eski tutanakları değiştirmez.'),
+    h('button', { class: 'btn main', onclick: () => edit(rows.length) }, icon('plus'), 'Görev ekle'),
+    rows.length ? h('div', { class: 'list' }, ...rows.map((r, i) => h('button', { class: 'item', onclick: () => edit(i) }, h('span', { class: 'body' }, h('span', { class: 'meta' }, `${i + 1}. ${r.title}`), h('b', {}, r.name || 'Boş')), h('span', { class: 'link' }, 'Değiştir'))))
+      : h('button', { class: 'btn', onclick: () => save(POSTS.map((title) => ({ title, name: '' }))) }, `${POSTS.length} hazır görevi ekle`)];
+}
+async function logoPage() {
+  const has = (await fetch('/api/logo')).status === 200;
+  const input = h('input', { type: 'file', accept: 'image/png,image/jpeg', onchange: async () => {
+    const file = input.files[0]; input.value = '';
+    if (!file) return;
+    if (file.size > 300 * 1024) return toast('Logo en fazla 300 KB olabilir.');
+    try { await call('/admin/logo', { body: file, raw: true }); toast('Logo kaydedildi.'); go('logo'); } catch (e) { toast(e.message); }
+  } });
+  return [h('h1', {}, 'Rapor logosu'), h('p', { class: 'soft' }, 'Toplantı raporunun sağ üstünde ve her sayfanın sağ altında basılır. PNG veya JPEG, en fazla 300 KB.'),
+    has ? h('img', { class: 'logo-now', src: `/api/logo?${Date.now()}`, alt: 'Şimdiki logo' }) : h('p', { class: 'note' }, 'Henüz logo yok. Rapor logosuz basılır.'),
+    h('label', {}, has ? 'Logoyu değiştir' : 'Logo seç', input),
+    has ? h('button', { class: 'btn bad', onclick: async () => { if (!await ask('Logo kaldırılsın mı?', 'Kaldır')) return; try { await call('/admin/logo', { method: 'DELETE' }); go('logo'); } catch (e) { toast(e.message); } } }, 'Logoyu kaldır') : null];
 }
 async function logPage() {
   const list = h('div', { class: 'list' }), more = h('button', { class: 'btn', onclick: () => load() }, 'Daha eskileri göster'); let last = '';

@@ -126,6 +126,14 @@ progress::-webkit-progress-bar{background:var(--line)}progress::-webkit-progress
 .visible{display:flex;gap:10px;font-size:16px;color:var(--soft)}
 .saved{text-align:center}
 
+.roll{border-top:1px solid var(--line)}
+.person{display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.person b,.person small{display:block}.person small{font-size:15px;color:var(--soft)}
+.person button{flex:none;width:56px;height:56px;border:2px solid var(--line);border-radius:16px;background:var(--card);font-size:24px;font-weight:800}
+.person button.y[aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:#fff}
+.person button.n[aria-pressed=true]{background:var(--red-soft);border-color:var(--red-line);color:var(--red)}
+.logo-now{max-width:100%;max-height:120px;justify-self:start;background:#fff;padding:8px;border:2px solid var(--line);border-radius:14px}
+
 /* dialogs, previews, report, sign in */
 dialog{border:0;border-radius:24px;background:var(--card);color:var(--ink);padding:20px;width:min(560px,calc(100vw - 24px));max-height:92dvh;overflow:auto}
 dialog::backdrop{background:#000a}
@@ -140,21 +148,65 @@ tbody th,thead th:first-child{text-align:left;position:sticky;left:0;z-index:1;b
 #toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--strong);color:var(--on-strong);border-radius:16px;padding:14px 18px;max-width:calc(100vw - 32px);width:max-content;z-index:20;display:none}#toast.on{display:block}
 
 .print{display:none}
+/* Sizes in points, measured on the branch's own report (A4). The side margins are padding, so that the title band can reach the paper's edge. */
 @media print{
-  @page{size:A4;margin:14mm}
+  @page{size:A4;margin:8mm 0}
   :root{color-scheme:light}
-  body{background:#fff;color:#000;font-size:10pt;line-height:1.45;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  body{background:#fff;color:#000;-webkit-print-color-adjust:exact;print-color-adjust:exact}
   #toast,dialog{display:none!important}
   body:has(.print) .bar,main:has(>.print)>:not(.print){display:none!important}
   main{display:block;max-width:none;margin:0;padding:0}
-  .print{display:block}
-  .print h1{background:#0b8560;color:#fff;text-align:center;font-size:15pt;font-weight:700;letter-spacing:normal;padding:8mm 4mm;margin-left:30%}
-  .print .facts{margin:4mm 0;font-size:9pt}
-  .print table{width:100%;border-collapse:collapse;table-layout:fixed;margin-bottom:6mm;font-size:10pt}
-  .print th,.print td{border:1px solid #000;padding:2mm;text-align:left;vertical-align:middle;position:static;color:#000;background:none;white-space:pre-wrap;overflow-wrap:anywhere}
-  .print thead th{background:#0b8560;color:#fff;font-size:12pt;font-weight:700;border-color:#0b8560}
-  .print thead th.no{white-space:nowrap;padding-left:0;padding-right:0}
-  .print .no{width:12mm;text-align:center;font-weight:700}
-  .print .who{width:36mm;text-align:center}
+  .print{display:block;font:11pt/1.25 "Times New Roman",Tinos,"Liberation Serif",serif}
+  .print table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:inherit;font-variant-numeric:normal}
+  .print th,.print td{position:static;background:none;box-shadow:none;padding:0;border:0;color:#000;text-align:left;vertical-align:top;font-weight:400;white-space:pre-wrap;overflow-wrap:anywhere}
+  .print table th{position:static;padding:0;background:none;box-shadow:none;text-align:left} /* over the screen's sticky table headings */
+  .print .sheet>tbody>tr>td{padding:0 31pt 0 47pt}
   .print tr{break-inside:avoid}
+  .print .sheet>tbody>tr{break-inside:auto}
+  .print .foot-space{height:20mm}
+  .print .top{display:flex;justify-content:flex-end;height:23pt;padding-right:7pt}
+  .print .toplogo{max-height:23pt;max-width:180pt}
+  .print .footlogo{position:fixed;right:38pt;bottom:0;max-height:23pt;max-width:180pt}
+  .print .head{display:flex;min-height:65pt;margin:11pt -31pt 7pt -11pt}
+  .print .facts{width:140pt;padding-top:16pt;font-size:9pt;color:#222}
+  .print .facts b{color:#009c77}.print .facts .draft{color:#b00020;font-weight:700}
+  .print h1{flex:1;display:flex;align-items:center;justify-content:center;background:#009c77;color:#fff;font:700 18pt/1.2 Arial,Helvetica,sans-serif;letter-spacing:normal;text-align:center;padding:4pt 8pt}
+  .print .att{margin-left:6.5pt;width:511pt}
+  .print .att td{border:1pt solid #000;height:27.5pt}
+  .print .att .c-no{width:32pt}.print .att .c-name{width:166pt}.print .att .c-tick{width:58pt}
+  .print .att .no{text-align:center;vertical-align:middle;font-weight:700;padding-top:3pt}
+  .print .att .name{font-size:15pt;padding:3pt 5pt}
+  .print .att .post{font-size:12pt;font-weight:700;color:#009c77;padding:3.5pt 5pt}
+  .print .att .tick{text-align:center;vertical-align:middle;font-size:14pt}
+  .print .att.plain .c-name{width:auto}
+  .print .att.plain{margin-bottom:12pt}
+  .print .newpage{break-before:page;padding-top:17pt}
+  /* the band stays with its first row and is not repeated on the next page */
+  .print thead{display:table-row-group}
+  .print thead tr{break-after:avoid}
+  .print .band{display:flex;align-items:center;height:39pt;background:#009c77;border:1.5pt solid #1f4d1f;color:#fff;font-size:13pt;font-weight:700}
+  .print .band span{padding-left:11pt}.print .band span+span{padding-left:21pt}
+  .print tbody td.no{font-weight:700;text-align:center}
+  .print .agenda{width:517.5pt}
+  .print .agenda .band{margin-left:-8pt}
+  .print .agenda td{border:1pt solid #000;height:47pt;font-size:10pt;line-height:13.3pt}
+  .print .agenda .c-no{width:42pt}.print .agenda .c-who{width:99pt}
+  .print .agenda .no{font-size:11pt;padding-top:8pt}
+  .print .agenda .body{padding:8pt 6pt 8pt 41pt}
+  .print .agenda .section td{height:36pt;font-size:11.5pt;font-weight:700}
+  .print .agenda .blank td{height:31pt}
+  .print .karar{width:518.5pt;margin-left:-1pt;margin-top:12pt}
+  .print .karar .band{margin:0 3.5pt 8pt -6pt}
+  .print .karar td{border:1pt solid #000;height:76pt}
+  .print .karar .c-no{width:43pt}.print .karar .c-who{width:117pt}
+  .print .karar .no{padding-top:9pt}
+  .print .karar .body{padding:0 5pt 12pt 36pt}
+  .print .karar b{font-weight:700}
+  .print .karar .who{text-align:center;vertical-align:middle;font-size:9pt;color:#333a45;padding:2pt 4pt}
+  .print .info{width:517.5pt;margin-top:11pt}
+  .print .info .band{margin-left:-7pt}
+  .print .info td{border:1pt solid #000;height:32pt}
+  .print .info .c-no{width:42pt}.print .info .c-who{width:91pt}
+  .print .info .no{padding-top:5pt}
+  .print .info .body{padding:5pt 6pt 5pt 12pt}
 }
