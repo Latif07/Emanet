@@ -1,8 +1,10 @@
 import { Uploader } from './upload.js';
 import { call, deriveKey, h, size, when, day, toast, ask, kind } from './lib.js';
+import { meetingPages } from './meetings.js';
 
 const app = document.getElementById('app');
-const S = { me: null, units: [], today: '', tab: '', over: null, manage: 'users' };
+const S = { me: null, units: [], today: '', tab: '', arg: null, over: null, manage: 'users' };
+const MEETING_TABS = ['decisions', 'minutes', 'minute', 'write'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
 const uploader = new Uploader(() => S.tab === 'upload' && drawQueue());
@@ -39,6 +41,8 @@ const passwordForm = (done) => form([field('Şu anki şifre', { name: 'old', typ
   toast('Şifreniz değişti.'); done();
 });
 
+const meetings = meetingPages({ S, go, modal, form, field });
+
 /* ---------- iskelet ---------- */
 async function start() {
   let r;
@@ -52,26 +56,36 @@ async function start() {
   if (g) { history.replaceState(null, '', '/'); toast(g === 'ok' ? 'Google Drive bağlandı.' : g); }
   go(g ? 'manage' : isAdmin() ? 'review' : 'upload', g ? 'settings' : undefined);
 }
-const TABS = () => isAdmin() ? [['review', 'Onay'], ['files', 'Dosyalar'], ['upload', 'Yükle'], ['report', 'Rapor'], ['manage', 'Yönetim']] : [['upload', 'Yükle'], ['files', 'Dosyalar']];
+const TABS = () => isAdmin() ? [['review', 'Onay'], ['files', 'Liste'], ['upload', 'Yükle'], ['report', 'Rapor'], ['manage', 'Yönetim']] : [['upload', 'Yükle'], ['files', 'Liste']];
 let main;
 async function go(tab, sub) {
-  S.tab = tab; if (sub) S.manage = sub;
+  S.tab = tab; S.arg = sub || null; if (tab === 'manage' && sub) S.manage = sub;
   main = h('main', {}, h('p', { class: 'empty' }, 'Yükleniyor'));
   drawShell(); scrollTo(0, 0);
   const mine = main;
   try {
     if (isAdmin()) { S.over = await call('/admin/overview'); drawShell(); }
-    const page = await { upload: uploadPage, files: filesPage, review: reviewPage, report: reportPage, manage: managePage }[tab]();
+    const page = await { upload: uploadPage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage, ...meetings }[tab](S.arg);
     if (mine === main) main.replaceChildren(...page.filter(Boolean));
   } catch (e) {
     if (e.status === 401) return loginPage();
-    if (mine === main) main.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, e.message), h('button', { class: 'btn', onclick: () => go(tab) }, 'Tekrar dene')));
+    if (mine === main) main.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, e.message), h('button', { class: 'btn', onclick: () => go(tab, sub) }, 'Tekrar dene')));
   }
 }
 function drawShell() {
+  const meeting = MEETING_TABS.includes(S.tab);
+  // A minute being read or written belongs to the "Tutanaklar" sub tab
+  const current = S.tab === 'minute' || S.tab === 'write' ? 'minutes' : S.tab;
+  const item = (id, label, on, badge) => h('button', { onclick: () => go(id), ...(on ? { 'aria-current': 'page' } : {}) }, label, badge ? h('span', { class: 'badge' }, badge) : null);
+  const sub = meeting ? [['decisions', 'Açık kararlar'], ['minutes', 'Tutanaklar', S.over?.minutes]] : TABS().map(([id, t]) => [id, t, id === 'review' && S.over?.waiting]);
   app.replaceChildren(
-    h('header', { class: 'top' }, h('b', {}, 'Emanet'), h('span', {}, isAdmin() ? S.me.name : `${S.me.name}, ${S.me.unit}`), h('button', { onclick: accountDialog }, 'Hesap')), main,
-    h('nav', { 'aria-label': 'Bölümler' }, ...TABS().map(([id, t]) => h('button', { onclick: () => go(id), ...(S.tab === id ? { 'aria-current': 'page' } : {}) }, t, id === 'review' && S.over?.waiting ? h('span', { class: 'badge' }, S.over.waiting) : null))));
+    h('div', { class: 'head' },
+      h('header', { class: 'top' }, h('b', {}, 'Emanet'), h('span', {}, isAdmin() ? S.me.name : `${S.me.name}, ${S.me.unit}`), h('button', { onclick: accountDialog }, 'Hesap')),
+      h('div', { class: 'subnav', role: 'navigation', 'aria-label': meeting ? 'Toplantı bölümleri' : 'Dosya bölümleri' }, ...sub.map(([id, t, badge]) => item(id, t, current === id, badge)))),
+    main,
+    h('nav', { 'aria-label': 'Bölümler' },
+      item(isAdmin() ? 'review' : 'upload', 'Dosyalar', !meeting, meeting && S.over?.waiting),
+      item('decisions', 'Toplantılar', meeting, !meeting && S.over?.minutes)));
 }
 function modal(...content) {
   const d = h('dialog', {}, h('div', { class: 'stack' }, ...content));

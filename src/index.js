@@ -1,14 +1,11 @@
-import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, randomHex, sameText, sha256, text } from './util.js';
+import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, log, randomHex, sameText, sha256, text } from './util.js';
 import * as drive from './drive.js';
+import { decisionRoute, minuteAdminRoute, minuteRoute, waitingMinutes } from './minutes.js';
 
 const DAY = 86400e3;
 const HIDDEN = "status NOT IN ('uploading','deleted','expired')";
 // Exact types only: an XML flavoured type such as video/x+xml must never be rendered inline
 const INLINE = /^(image\/(jpeg|png|gif|webp|heic|heif|avif)|video\/[\w.-]+|audio\/[\w.-]+|application\/pdf)$/;
-
-const log = (env, user, action, { file, unit, detail = '' } = {}) =>
-  env.DB.prepare('INSERT INTO log(at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?)')
-    .bind(Date.now(), user?.id ?? null, user?.name ?? 'Sistem', action, file?.id ?? null, unit ?? file?.unit_id ?? null, detail || file?.name || '');
 
 /* ---------- oturum ---------- */
 const cookieOf = (req) => /(?:^|;\s*)emanet=([a-f0-9]{64})/.exec(req.headers.get('cookie') || '')?.[1];
@@ -324,7 +321,7 @@ async function admin(env, me, req, url, path, b) {
   if (m === 'GET' && path === '/overview') {
     const w = await env.DB.prepare("SELECT COUNT(*) n FROM files WHERE status IN ('pending','transferring')").first();
     const s = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_waiting=1').first();
-    return json({ waiting: w.n, used: s.used, limit: +env.MAX_WAITING_MB * 1048576, google: await drive.getSetting(env, 'google_email'), summary: await summary(env) });
+    return json({ waiting: w.n, used: s.used, limit: +env.MAX_WAITING_MB * 1048576, google: await drive.getSetting(env, 'google_email'), summary: await summary(env), minutes: await waitingMinutes(env) });
   }
   if (m === 'POST' && path === '/summary/ack') { await drive.setSetting(env, 'summary_ack', String(Math.min(+b.until || 0, Date.now()))); return json({ ok: true }); }
   if (m === 'GET' && path === '/report') return report(env, url.searchParams.get('year'));
@@ -371,6 +368,7 @@ async function admin(env, me, req, url, path, b) {
   if (m === 'POST' && (x = /^\/files\/([\w-]{36})\/(approve|reject|restore)$/.exec(path))) {
     return x[2] === 'approve' ? approve(env, me, x[1]) : x[2] === 'reject' ? reject(env, me, x[1], b.reason) : restore(env, me, x[1]);
   }
+  if (m === 'POST' && (x = /^\/minutes\/([\w-]{36})\/(approve|reject)$/.exec(path))) return minuteAdminRoute(env, me, x[1], x[2], b);
   return fail(404, 'Bulunamadı.');
 }
 
@@ -434,6 +432,8 @@ async function route(req, env, url) {
     if (me.role !== 'admin') fail(403, 'Yetkiniz yok.');
     return admin(env, me, req, url, path.slice(6), b);
   }
+  if ((x = /^\/minutes(?:\/([\w-]{36}))?$/.exec(path))) return minuteRoute(env, me, m, x[1], url.searchParams, b);
+  if ((x = /^\/decisions(?:\/([\w-]{36}))?$/.exec(path))) return decisionRoute(env, me, m, x[1], url.searchParams, b);
   if (path === '/files') {
     if (m === 'GET') return listFiles(env, me, url.searchParams);
     if (m === 'POST') return initUpload(env, me, url, b);
