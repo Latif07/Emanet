@@ -1,5 +1,6 @@
 import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, log, randomHex, sameText, sha256, text } from './util.js';
 import * as drive from './drive.js';
+import { deleteLogo, getLogo, getRoster, saveLogo, saveRoster } from './meeting-report.js';
 import { decisionRoute, homeCounts, minuteAdminRoute, minuteRoute, waitingMinutes } from './minutes.js';
 
 const DAY = 86400e3;
@@ -47,6 +48,14 @@ async function login(env, req, url, b) {
   }
   await env.DB.prepare('DELETE FROM login_fails WHERE key=?').bind(keys[0]).run();
   return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
+}
+
+/* ---------- units ---------- */
+// The board is a unit for minutes only. `board` is read from SELECT * so that the files side keeps
+// working on a database that has not had migration 0004 applied yet.
+async function openUnit(env, id) {
+  const u = await env.DB.prepare('SELECT * FROM units WHERE id=? AND active=1').bind(id || 0).first();
+  return u && !u.board ? u : null;
 }
 
 /* ---------- dosyalar ---------- */
@@ -98,7 +107,7 @@ async function initUpload(env, user, url, b) {
   if (size > +env.MAX_FILE_MB * 1048576) fail(413, `Dosya çok büyük. En fazla ${env.MAX_FILE_MB} MB yüklenebilir.`);
   if (!/^[a-f0-9]{64}$/.test(b.hash || '')) fail(400, 'Dosya okunamadı.');
   const unitId = user.role === 'admin' ? Number(b.unit) : user.unit_id;
-  const unit = await env.DB.prepare('SELECT name FROM units WHERE id=? AND active=1').bind(unitId || 0).first();
+  const unit = await openUnit(env, unitId);
   if (!unit) fail(400, 'Birim seçin.');
   const date = b.date || localParts(Date.now(), env.TIMEZONE).date;
   if (!/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) fail(400, 'Tarih geçersiz.');
@@ -285,19 +294,19 @@ async function summary(env) {
 async function report(env, year) {
   if (!/^20\d\d$/.test(year || '')) year = localParts(Date.now(), env.TIMEZONE).date.slice(0, 4);
   const [units, counts, years] = await env.DB.batch([
-    env.DB.prepare('SELECT id,name FROM units WHERE active=1 ORDER BY id'),
+    env.DB.prepare('SELECT * FROM units WHERE active=1 ORDER BY id'),
     env.DB.prepare(`SELECT unit_id, CAST(substr(event_date,6,2) AS INTEGER) m, COUNT(*) n FROM files WHERE status IN ('pending','transferring','approved') AND substr(event_date,1,4)=? GROUP BY unit_id,m`).bind(year),
     env.DB.prepare("SELECT DISTINCT substr(event_date,1,4) y FROM files WHERE " + HIDDEN + ' ORDER BY y DESC'),
   ]);
   return json({
     year, now: localParts(Date.now(), env.TIMEZONE).date, years: [...new Set([year, ...years.results.map((r) => r.y)])].sort().reverse(),
-    units: units.results.map((u) => ({ ...u, months: Array.from({ length: 12 }, (_, i) => counts.results.find((c) => c.unit_id === u.id && c.m === i + 1)?.n || 0) })),
+    units: units.results.filter((u) => !u.board).map((u) => ({ id: u.id, name: u.name, months: Array.from({ length: 12 }, (_, i) => counts.results.find((c) => c.unit_id === u.id && c.m === i + 1)?.n || 0) })),
   });
 }
 async function saveUser(env, me, id, b) {
   const name = text(b.name, 60) || fail(400, 'Ad soyad yazın.');
   const role = b.role === 'admin' ? 'admin' : 'user';
-  const unit = role === 'admin' ? null : (await env.DB.prepare('SELECT id FROM units WHERE id=? AND active=1').bind(+b.unit || 0).first())?.id ?? fail(400, 'Birim seçin.');
+  const unit = role === 'admin' ? null : (await openUnit(env, +b.unit))?.id ?? fail(400, 'Birim seçin.');
   if (!id) {
     const username = needUsername(b.username), salt = randomHex(16);
     if (await env.DB.prepare('SELECT 1 FROM users WHERE username=?').bind(username).first()) fail(409, 'Bu kullanıcı adı alınmış.');
@@ -324,6 +333,9 @@ async function admin(env, me, req, url, path, b) {
     return json({ waiting: w.n, used: s.used, limit: +env.MAX_WAITING_MB * 1048576, google: await drive.getSetting(env, 'google_email'), summary: await summary(env), minutes: await waitingMinutes(env) });
   }
   if (m === 'POST' && path === '/summary/ack') { await drive.setSetting(env, 'summary_ack', String(Math.min(+b.until || 0, Date.now()))); return json({ ok: true }); }
+  if (path === '/roster') return m === 'POST' ? saveRoster(env, me, b) : getRoster(env);
+  if (path === '/logo' && m === 'POST') return saveLogo(env, me, req);
+  if (path === '/logo' && m === 'DELETE') return deleteLogo(env, me);
   if (m === 'GET' && path === '/report') return report(env, url.searchParams.get('year'));
   if (m === 'GET' && path === '/log') {
     const { results } = await env.DB.prepare('SELECT l.id,l.at,l.user_name user,l.action,l.detail,n.name unit FROM log l LEFT JOIN units n ON n.id=l.unit_id WHERE l.id<? ORDER BY l.id DESC LIMIT 80').bind(+url.searchParams.get('before') || Number.MAX_SAFE_INTEGER).all();
@@ -351,7 +363,9 @@ async function admin(env, me, req, url, path, b) {
   if (m === 'POST' && (x = /^\/units(?:\/(\d+))?$/.exec(path))) {
     const name = cleanName(text(b.name, 40));
     if (!text(b.name, 40)) fail(400, 'Birim adı yazın.');
-    if (await env.DB.prepare('SELECT 1 FROM units WHERE name=? AND id<>?').bind(name, +x[1] || 0).first()) fail(409, 'Bu birim zaten var.');
+    if (x[1] && (await env.DB.prepare('SELECT * FROM units WHERE id=?').bind(+x[1]).first())?.board) fail(403, 'ŞYK birim olarak değiştirilemez.');
+    const same = await env.DB.prepare('SELECT * FROM units WHERE name=? AND id<>?').bind(name, +x[1] || 0).first();
+    if (same) fail(409, same.board ? 'Bu ad ŞYK için ayrılmış.' : 'Bu birim zaten var.');
     if (x[1] && b.active === false && await env.DB.prepare('SELECT 1 FROM users WHERE unit_id=? AND active=1').bind(+x[1]).first()) fail(409, 'Bu birimde açık hesap var. Önce kullanıcıları başka birime alın veya kapatın.');
     await env.DB.batch([
       x[1] ? env.DB.prepare('UPDATE units SET name=?,active=? WHERE id=?').bind(name, b.active === false ? 0 : 1, +x[1]) : env.DB.prepare('INSERT INTO units(name) VALUES(?)').bind(name),
@@ -395,8 +409,11 @@ async function route(req, env, url) {
   const me = await currentUser(env, req);
   if (!me) fail(401, 'Oturum açın.');
   if (m === 'GET' && path === '/me') {
-    const { results } = await env.DB.prepare('SELECT id,name,active FROM units ORDER BY id').all();
-    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change }, units: me.role === 'admin' ? results : [], today: localParts(Date.now(), env.TIMEZONE).date });
+    const { results } = await env.DB.prepare('SELECT * FROM units ORDER BY id').all();
+    const admin = me.role === 'admin', board = results.find((u) => u.board);
+    // Everyone needs the unit names to say which unit a decision is for.
+    const units = results.filter((u) => !u.board && (admin || u.active)).map(({ id, name, active }) => ({ id, name, active }));
+    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change }, units, board: admin && board ? { id: board.id, name: board.name } : null, today: localParts(Date.now(), env.TIMEZONE).date });
   }
   if (m === 'POST' && path === '/logout') {
     await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await sha256(cookieOf(req))).run();
@@ -433,6 +450,7 @@ async function route(req, env, url) {
     return admin(env, me, req, url, path.slice(6), b);
   }
   if (m === 'GET' && path === '/home') return homeCounts(env, me);
+  if (m === 'GET' && path === '/logo') return getLogo(env);
   if ((x = /^\/minutes(?:\/([\w-]{36}))?$/.exec(path))) return minuteRoute(env, me, m, x[1], url.searchParams, b);
   if ((x = /^\/decisions(?:\/([\w-]{36}))?$/.exec(path))) return decisionRoute(env, me, m, x[1], url.searchParams, b);
   if (path === '/files') {

@@ -1,10 +1,13 @@
 /* "Toplantılar": open decisions, minutes, writing, approval and printing. The server decides who may do what. */
 import { call, h, day, when, toast, ask, choose, icon, question, picker } from './lib.js';
+import { printView, printMinute } from './print.js';
 
 const STATUS = { pending: 'Onay bekliyor', approved: 'Onaylandı', rejected: 'Geri çevrildi' };
 const statusTag = (s) => h('span', { class: `tag ${s}` }, STATUS[s]);
 const lines = (s) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 const shortDay = (s) => s.split('-').reverse().join('.');
+const who = (s) => lines(s).join(', '); // decisions keep one responsible person per line
+const named = (r) => r.name || r.title;
 const dayName = (s, today) => new Date(s + 'T12:00').toLocaleDateString('tr', { day: 'numeric', month: 'long', weekday: 'long', ...(s.slice(0, 4) !== today.slice(0, 4) ? { year: 'numeric' } : {}) });
 const daysBetween = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 86400e3);
 /** A date 7 or 14 days, or one calendar month ('m'), after s. */
@@ -13,6 +16,9 @@ function later(s, span) {
   const t = span === 'm' ? new Date(Date.UTC(y, m, Math.min(d, new Date(Date.UTC(y, m + 1, 0)).getUTCDate()))) : new Date(Date.UTC(y, m - 1, d + span));
   return t.toISOString().slice(0, 10);
 }
+
+/** The first choice (the board, or "Genel") on a row of its own. */
+const leadPicker = (box) => { box.classList.add('lead'); return box; };
 
 export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView, watchView }) {
   const isAdmin = () => S.me.role === 'admin';
@@ -29,7 +35,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     return h('article', { class: `dec ${late ? 'red' : ''} ${d.done ? 'was' : ''}` },
       h('div', { class: 'in' }, whenLine(d, late),
         h('p', { class: 'text what' }, d.text),
-        h('div', { class: 'soft' }, [d.owner, d.unit].filter(Boolean).join(' · ')),
+        h('div', { class: 'soft' }, [who(d.owner), d.unit].filter(Boolean).join(' · ')),
         h('div', { class: 'small' }, [`Toplantı: ${shortDay(d.date)}`, d.due && (late || d.done) && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
         d.minute ? h('button', { class: 'link', onclick: () => go('minute', d.minute) }, 'Tutanağı aç', icon('next')) : null),
       d.canMark ? markButton(d, reload) : null);
@@ -100,20 +106,22 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         try { await call(`/admin/minutes/${id}/approve`, { body: { rev: m.rev } }); toast('Tutanak onaylandı.'); } catch (err) { toast(err.message); }
         again();
       } }, icon('check'), 'Onayla'), h('button', { class: 'btn bad grow', onclick: () => rejectDialog(m, again) }, 'Geri çevir')) : null,
-      section('Katılanlar', m.attendees), section('Gündem', m.agenda), section('Notlar', m.notes),
+      section('Rıdvan Dersi', m.lesson),
+      section('Yoklama', m.attendance.map((r) => `${{ y: '✓', n: '-', '': '·' }[r.mark]} ${r.name || 'Boş'} (${r.title})`).join('\n')),
+      section(m.attendance.length ? 'Misafirler' : 'Katılanlar', m.attendees), section('Gündem', m.agenda), section('Notlar', m.notes),
       m.decisions.length ? h('h2', {}, 'Kararlar') : null,
       ...m.decisions.map((d) => h('article', { class: 'dec' }, h('div', { class: 'in' }, h('p', { class: 'text what' }, d.text),
-        h('div', { class: 'soft' }, [d.owner && `Sorumlu: ${d.owner}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
+        h('div', { class: 'soft' }, [d.unitName && `Birim: ${d.unitName}`, d.owner && `Sorumlu: ${who(d.owner)}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
         h('span', { class: `tag ${d.done ? 'approved' : 'pending'}` }, d.done ? 'Yapıldı' : 'Açık')),
         m.canMark ? markButton(d, again) : null)),
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
-      h('button', { class: 'btn', onclick: () => print(m) }, 'PDF / Yazdır'),
+      h('button', { class: 'btn', onclick: () => printMinute(m) }, 'PDF / Yazdır'),
       isAdmin() ? h('button', { class: 'btn bad', onclick: async () => {
         const yes = await choose('Tutanak silinsin mi?', 'Tutanak ve kararları kimse göremez.', [[true, 'Sil', 'bad'], [false, 'Vazgeç']]);
         if (!yes) return;
         try { await call(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } }); dropDraft(id); toast('Tutanak silindi.'); go('minutes', null, { replace: true }); } catch (err) { toast(err.message); again(); }
       } }, 'Tutanağı sil') : null,
-      printView(m),
+      printView(m, STATUS[m.status]),
     ];
   }
   function rejectDialog(m, done) {
@@ -123,32 +131,13 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       }), h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
   }
 
-  /* ---------- print / PDF (the browser's own print dialog saves as PDF) ---------- */
-  function printView(m) {
-    const table = (label, rows, who) => h('table', {}, h('thead', {}, h('tr', {}, h('th', { class: 'no' }, 'NO'), h('th', {}, label), who ? h('th', { class: 'who' }, 'SORUMLU') : null)),
-      h('tbody', {}, ...(rows.length ? rows : [['']]).map(([t, w], i) => h('tr', {}, h('td', { class: 'no' }, String(i + 1)), h('td', {}, t), who ? h('td', { class: 'who' }, w || '') : null))));
-    return h('div', { class: 'print' },
-      h('h1', {}, `${m.unit.toLocaleUpperCase('tr')} TOPLANTI RAPORU`),
-      h('p', { class: 'facts' }, `Tarih: ${shortDay(m.date)} · Yazan: ${m.user} · ${m.status === 'approved' ? `Onaylayan: ${m.decidedBy}` : `ONAYLANMAMIŞ (${STATUS[m.status]})`}`),
-      table('KATILANLAR', lines(m.attendees).map((x) => [x])),
-      table('GÜNDEM', lines(m.agenda).map((x) => [x])),
-      table('KARAR', m.decisions.map((d) => [d.text, [d.owner, d.due && `Son: ${shortDay(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join('\n')]), true),
-      table('BİLGİLENDİRME', lines(m.notes).map((x) => [x])));
-  }
-  function print(m) {
-    const title = document.title; // browsers suggest the page title as the PDF file name
-    document.title = `Toplanti-${m.date}-${m.unit}`;
-    addEventListener('afterprint', () => { document.title = title; }, { once: true });
-    window.print();
-  }
-
   /* ---------- write / edit: four short steps ---------- */
   const STEPS = ['Toplantı', 'Gündem ve notlar', 'Kararlar', 'Gözden geçir'];
   async function write(id, alive) {
     const server = id ? (await call(`/minutes/${id}`)).minute : null;
     const blank = () => server
-      ? { rev: server.rev, unit: server.unitId, date: server.date, attendees: server.attendees, agenda: server.agenda, notes: server.notes, decisions: server.decisions.map((d) => ({ ...d })) }
-      : { id: crypto.randomUUID(), unit: isAdmin() ? '' : S.me.unitId, date: S.today, attendees: '', agenda: '', notes: '', decisions: [] };
+      ? { rev: server.rev, unit: server.unitId, date: server.date, lesson: server.lesson, attendance: server.attendance.map((r) => ({ ...r })), attendees: server.attendees, agenda: server.agenda, notes: server.notes, decisions: server.decisions.map((d) => ({ ...d })) }
+      : { id: crypto.randomUUID(), unit: isAdmin() ? S.board?.id ?? '' : S.me.unitId, date: S.today, lesson: '', attendance: [], attendees: '', agenda: '', notes: '', decisions: [] };
     let draft = loadDraft(id);
     if (draft && server && draft.rev !== server.rev) {
       // closing the dialog (Escape, back button) must not count as "throw my draft away": ask again
@@ -166,11 +155,30 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     if (!alive()) return [];
     draft ||= blank();
     if (!isAdmin()) draft.unit = server?.unitId ?? S.me.unitId; // the account may have moved since the draft was started
+    else draft.unit ||= S.board?.id ?? '';
+    // the roster is for admins, who are the only ones writing ŞYK minutes
+    const roster = isAdmin() ? await call('/admin/roster').then((r) => r.rows, () => null) : null;
+    if (!alive()) return [];
+    const fromRoster = (marks = []) => roster.map((r) => ({ ...r, mark: marks.find((x) => x.title === r.title && x.name === r.name)?.mark || '' }));
+    draft.lesson ??= server?.lesson ?? '';
+    // A new minute follows the list as it is today; a saved one keeps its own copy.
+    if (server) draft.attendance ??= server.attendance.map((r) => ({ ...r }));
+    else draft.attendance = roster ? fromRoster(draft.attendance) : draft.attendance || [];
+    // Open units a decision can be for, plus closed ones that decisions of this minute already have.
+    const forDecisions = new Map(S.units.filter((u) => u.active).map((u) => [u.id, u.name]));
+    for (const d of server?.decisions || []) if (d.unit) forDecisions.set(d.unit, d.unitName);
+    for (const d of draft.decisions) {
+      // a draft from before units on decisions keeps what the server has
+      if (d.unit === undefined) d.unit = server?.decisions.find((x) => x.id === d.id)?.unit ?? null;
+      else if (d.unit && !forDecisions.has(d.unit)) d.unit = null; // the unit was closed meanwhile
+    }
     // base: the history entry of the first step, which is where leaving the screen starts from
     if (!view().step) setView({ step: 1, dec: 0, base: view().d });
     const approved = server?.status === 'approved';
-    const units = S.units.filter((u) => u.active || u.id === server?.unitId);
+    const units = [...(isAdmin() && S.board ? [S.board] : []), ...S.units.filter((u) => u.active || u.id === server?.unitId)];
+    const isBoard = () => !!S.board && +draft.unit === S.board.id; // only admins write those
     const unitName = () => isAdmin() ? units.find((u) => u.id === +draft.unit)?.name : server?.unit || S.me.unit;
+    const unitOfDecision = (d) => forDecisions.get(d.unit) || unitName();
     const saved = h('p', { class: 'soft saved', role: 'status' }, 'Yazdıklarınız bu telefonda taslak olarak saklanır.');
     let warned = false, sent = false;
     const save = () => {
@@ -217,17 +225,37 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     function stepMeeting() {
       return [h('h1', {}, id ? 'Tutanağı düzenle' : 'Hangi toplantı?'),
         isAdmin() ? question(null, 'Birim') : h('p', { class: 'soft' }, `Birim: ${unitName()}`),
-        isAdmin() ? picker('Birim', units.map((u) => [u.id, u.name]), +draft.unit, (v) => { draft.unit = v; save(); return v; }) : null,
+        isAdmin() ? leadPicker(picker('Birim', units.map((u) => [u.id, u.name]), +draft.unit, (v) => { draft.unit = v; save(); setTimeout(draw); return v; })) : null,
         h('label', {}, 'Toplantı tarihi', bind(draft, 'date', h('input', { type: 'date', required: true, max: S.today, value: draft.date }))),
-        h('label', {}, 'Katılanlar (her satıra bir kişi)', area('attendees', 3000, 6))];
+        ...(isBoard() ? [h('label', {}, 'Rıdvan Dersi (isteğe bağlı)', bind(draft, 'lesson', h('input', { maxlength: 200, value: draft.lesson }))), ...attendanceList()] : []),
+        h('label', {}, isBoard() && draft.attendance.length ? 'Misafirler (isteğe bağlı, her satıra bir kişi)' : 'Katılanlar (her satıra bir kişi)', area('attendees', 3000, isBoard() && draft.attendance.length ? 2 : 6))];
+    }
+    function attendanceList() {
+      if (!draft.attendance.length) {
+        return [question(null, 'Yoklama'), roster?.length
+          ? h('button', { type: 'button', class: 'btn', onclick: () => { draft.attendance = fromRoster(); save(); draw(); } }, icon('plus'), 'Görev listesini ekle')
+          : h('p', { class: 'soft' }, roster ? 'Görev listesi boş. "Rapor ve yönetim" içindeki "Görev listesi" ekranından ekleyin.' : 'Görev listesi alınamadı.')];
+      }
+      const count = h('p', { class: 'soft', role: 'status' }), box = h('div', { class: 'roll' });
+      const paint = () => {
+        const n = (m) => draft.attendance.filter((r) => r.mark === m).length;
+        count.textContent = `${n('y')} geldi · ${n('n')} gelmedi · ${n('')} boş`;
+        box.replaceChildren(...draft.attendance.map((r, i) => {
+          const button = (mark, sign, label) => h('button', { type: 'button', class: mark, 'data-k': `${i}${mark}`, 'aria-pressed': r.mark === mark, 'aria-label': `${named(r)}: ${label}`,
+            onclick: () => { r.mark = r.mark === mark ? '' : mark; save(); paint(); box.querySelector(`[data-k="${i}${mark}"]`).focus({ preventScroll: true }); } }, sign);
+          return h('div', { class: 'person' }, h('span', { class: 'grow' }, h('b', {}, r.name || 'Boş'), h('small', {}, r.title)), button('y', '✓', 'geldi'), button('n', '−', 'gelmedi'));
+        }));
+      };
+      paint();
+      return [question(null, 'Yoklama'), h('p', { class: 'soft' }, '✓ geldi, − gelmedi. Seçimi kaldırmak için yeniden dokunun.'), count, box];
     }
     const stepNotes = () => [h('h1', {}, 'Ne konuşuldu?'),
-      h('label', {}, 'Gündem (her satıra bir madde)', area('agenda', 5000, 6)),
+      h('label', {}, isBoard() ? 'Geçen haftanın değerlendirmesi ve gündem (her satıra bir madde)' : 'Gündem (her satıra bir madde)', area('agenda', 5000, 6)),
       h('label', {}, 'Notlar', area('notes', 10000, 8))];
 
     function stepDecisions() {
       const i = Math.min(Math.max(0, view().dec || 0), draft.decisions.length);
-      const d = draft.decisions[i] || { text: '', owner: '', due: '', done: false }; // a new one joins the draft once something is in it
+      const d = draft.decisions[i] || { text: '', owner: '', due: '', unit: null, done: false }; // a new one joins the draft once something is in it
       const open = (n) => { setView({ dec: n }); draw(); };
       const remove = h('button', { type: 'button', class: 'btn bad', hidden: !draft.decisions.includes(d), onclick: async () => {
         if (d.text && !await ask('Bu karar silinsin mi?', 'Kararı sil')) return;
@@ -235,18 +263,23 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       } }, 'Kararı sil');
       const commit = () => { if (!draft.decisions.includes(d)) draft.decisions.push(d); remove.hidden = false; save(); };
 
-      const text = h('textarea', { maxlength: 1000, rows: 3, value: d.text, 'aria-label': `${i + 1}. karar`, placeholder: 'Kararı buraya yazın', oninput: (e) => { d.text = e.target.value; commit(); } });
+      const text = h('textarea', { maxlength: 1000, rows: 3, value: d.text, 'aria-label': `${i + 1}. karar`, placeholder: 'Başlık: kararı buraya yazın', oninput: (e) => { d.text = e.target.value; commit(); } });
 
-      const names = [...new Set(lines(draft.attendees).map((x) => x.slice(0, 80)))];
+      // people who are there; for ŞYK the board itself can be responsible too
+      const present = isBoard() ? ['ŞYK', ...draft.attendance.filter((r) => r.mark === 'y' && r.name).map((r) => r.name)] : [];
+      const names = [...new Set([...present, ...lines(draft.attendees).map((x) => x.slice(0, 80))])];
       const ownerBox = h('div', { class: 'stack' });
-      function drawOwner(other) {
-        const typed = other || (!!d.owner && !names.includes(d.owner));
-        const input = h('input', { maxlength: 80, value: typed ? d.owner : '', placeholder: 'Adını yazın', 'aria-label': 'Sorumlu', oninput: (e) => { d.owner = e.target.value; commit(); } });
-        ownerBox.replaceChildren(picker('Kim yapacak?', [...names.map((n) => ['n:' + n, n]), ['other', names.length ? 'Başka kişi' : 'Kişi yaz', 'plus']],
-          typed ? 'other' : d.owner ? 'n:' + d.owner : null, (v) => {
-            if (v === 'other') { const close = typed; d.owner = ''; commit(); drawOwner(!close); if (!close) ownerBox.querySelector('input').focus(); } else { d.owner = d.owner === v.slice(2) ? '' : v.slice(2); commit(); drawOwner(); }
-            return v;
-          }), ...(typed ? [input] : []));
+      let typing = lines(d.owner).some((n) => !names.includes(n));
+      function drawOwner() {
+        const chosen = lines(d.owner), others = chosen.filter((n) => !names.includes(n));
+        const set = (list) => { d.owner = list.join('\n'); commit(); };
+        const chip = (label, on, onclick, iconName) => h('button', { type: 'button', 'aria-pressed': on, onclick }, on ? icon('check') : iconName ? icon(iconName) : null, h('span', {}, label));
+        const input = h('input', { maxlength: 300, value: others.join(', '), placeholder: 'Adını yazın (birden çoksa virgülle)', 'aria-label': 'Sorumlu',
+          oninput: (e) => set([...lines(d.owner).filter((n) => names.includes(n)), ...e.target.value.split(',').map((x) => x.trim().slice(0, 80)).filter(Boolean)]) });
+        ownerBox.replaceChildren(h('div', { class: 'opts', role: 'group', 'aria-label': 'Kim yapacak?' },
+          ...names.map((n) => chip(n, chosen.includes(n), () => { set(chosen.includes(n) ? chosen.filter((x) => x !== n) : [...chosen, n]); drawOwner(); [...ownerBox.querySelectorAll('button')][names.indexOf(n)].focus({ preventScroll: true }); })),
+          chip(names.length ? 'Başka kişi' : 'Kişi yaz', typing, () => { typing = !typing; if (!typing) set(chosen.filter((n) => names.includes(n))); drawOwner(); if (typing) ownerBox.querySelector('input').focus(); }, 'plus')),
+          ...(typing ? [input] : []));
       }
       drawOwner();
 
@@ -269,10 +302,17 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       drawDue();
 
       const others = draft.decisions.map((x, n) => n === i ? null : h('button', { type: 'button', class: 'item', onclick: () => open(n) },
-        h('span', { class: 'body' }, h('span', { class: 'name' }, `${n + 1}. ${x.text || '(boş)'}`), h('span', { class: 'meta' }, x.owner)), h('span', { class: 'link' }, 'Değiştir'))).filter(Boolean);
+        h('span', { class: 'body' }, h('span', { class: 'name' }, `${n + 1}. ${x.text || '(boş)'}`), h('span', { class: 'meta' }, [unitOfDecision(x), who(x.owner)].filter(Boolean).join(' · '))), h('span', { class: 'link' }, 'Değiştir'))).filter(Boolean);
+
+      // null: no unit of its own, so it follows the minute. In a board minute that is "Genel".
+      const own = isBoard() ? 0 : +draft.unit;
+      const choices = [...(own ? [] : [[0, 'Genel']]), ...forDecisions];
+      if (own && !forDecisions.has(own)) choices.unshift([own, unitName()]);
+      const unitBox = picker('Hangi birim?', choices, d.unit ?? own, (v) => { d.unit = v === own ? null : v; commit(); return v; });
 
       return [h('p', { class: 'soft' }, `${i + 1}. karar`), h('h1', {}, 'Hangi karar alındı?'), text,
-        question(null, 'Kim yapacak?'), ownerBox,
+        question(null, 'Hangi birim?'), own ? unitBox : leadPicker(unitBox),
+        question(null, 'Kim yapacak?'), h('p', { class: 'soft' }, 'Birden çok kişi seçebilirsiniz.'), ownerBox,
         question(null, 'Ne zamana kadar?'), dueBox,
         h('label', { class: 'checkline' }, h('input', { type: 'checkbox', class: 'check', checked: !!d.done, onchange: (e) => { d.done = e.target.checked; commit(); } }), 'Bu karar yapıldı'),
         h('p', { class: 'visible' }, icon('eye'), h('span', {}, 'Onaylanınca karar metni, sorumlu, son tarih ve birim bütün hesaplarda görünür. Gizli bilgiyi karara değil notlara yazın.')),
@@ -292,12 +332,14 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         h('p', { class: `text ${content ? '' : 'soft'}` }, content || 'Boş'));
       return [h('h1', {}, 'Gözden geçirin'),
         part('Toplantı', [unitName() && `Birim: ${unitName()}`, draft.date && `Tarih: ${day(draft.date)}`].filter(Boolean).join('\n'), 1),
-        part('Katılanlar', draft.attendees.trim(), 1),
+        ...(isBoard() ? [part('Rıdvan Dersi', draft.lesson.trim(), 1),
+          part('Yoklama', [['y', 'Geldi'], ['n', 'Gelmedi']].map(([m, label]) => { const r = draft.attendance.filter((x) => x.mark === m); return r.length ? `${label} (${r.length}): ${r.map(named).join(', ')}` : ''; }).filter(Boolean).join('\n'), 1)] : []),
+        part(isBoard() && draft.attendance.length ? 'Misafirler' : 'Katılanlar', draft.attendees.trim(), 1),
         part('Gündem', draft.agenda.trim(), 2),
         part('Notlar', draft.notes.trim(), 2),
         h('h2', {}, `Kararlar (${draft.decisions.length})`),
         ...draft.decisions.map((d, n) => h('article', { class: 'dec' }, h('div', { class: 'in' }, h('p', { class: 'text what' }, d.text),
-          h('div', { class: 'soft' }, [d.owner, d.due && `Son tarih: ${day(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join(' · ')),
+          h('div', { class: 'soft' }, [unitOfDecision(d), who(d.owner), d.due && `Son tarih: ${day(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join(' · ')),
           h('button', { type: 'button', class: 'link', 'aria-label': `${n + 1}. kararı değiştir`, onclick: () => jump(3, { dec: n }) }, 'Değiştir', icon('next'))))),
         draft.decisions.length ? null : h('button', { type: 'button', class: 'btn', onclick: () => jump(3, { dec: 0 }) }, icon('plus'), 'Karar ekle'),
         h('p', { class: 'visible' }, icon('eye'), h('span', {}, 'Onaylanınca kararlar bütün hesaplarda görünür.')),

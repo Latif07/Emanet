@@ -322,6 +322,134 @@ try {
     await admin.ok(`/admin/minutes/${id}/delete`, { body: { rev: (await get(admin, id)).rev } });
     assert.deepEqual(await admin.ok('/home'), before.a, 'deleted minutes are not counted');
   });
+  /* ---------- the board (ŞYK) ---------- */
+  let board, yk, ykd;
+  const me = (c) => c.ok('/me');
+  const byText = async (c, q = '') => Object.fromEntries((await decisions(c, q)).map((d) => [d.text, d]));
+  await t('ŞYK: yalnız tutanakta var; dosya, hesap, rapor ve birim yönetiminde yok', async () => {
+    const a = await me(admin); board = a.board; assert.equal(board.name, 'Şube Yönetim Kurulu (ŞYK)');
+    assert.ok(!a.units.some((u) => u.id === board.id));
+    const u = await me(ali); assert.equal(u.board, null); assert.ok(!u.units.some((x) => x.id === board.id)); assert.equal(u.units.length, a.units.filter((x) => x.active).length);
+    const up = await admin.init(randomBytes(100), 'yk.jpg', { unit: board.id }); assert.equal(up.s, 400); assert.ok(!up.url);
+    const acc = { username: 'kuruluye', name: 'kuruluye', role: 'user', unit: board.id, key: key('kuruluye', 'gecici') };
+    assert.equal((await admin.j('/admin/users', { body: acc })).s, 400);
+    const aliId = (await admin.ok('/admin/users')).users.find((x) => x.username === 'ali').id;
+    assert.equal((await admin.j(`/admin/users/${aliId}`, { body: { name: 'ali', role: 'user', unit: board.id } })).s, 400);
+    assert.ok(!(await admin.ok('/admin/report')).units.some((x) => x.id === board.id));
+    for (const b of [{ name: 'Kurul', active: true }, { name: board.name, active: false }]) assert.equal((await admin.j(`/admin/units/${board.id}`, { body: b })).s, 403);
+    for (const path of ['/admin/units', `/admin/units/${unit[3].id}`]) { const r = await admin.j(path, { body: { name: board.name, active: true } }); assert.equal(r.s, 409); assert.match(r.error, /ayrılmış/); }
+    assert.equal((await me(admin)).board.name, board.name);
+  });
+  await t('ŞYK tutanağı: yalnız yönetici yazar; kararın birimi ŞYK ya da olmayan birim olamaz', async () => {
+    assert.equal((await ali.j('/minutes', { body: draft({ unit: board.id }) })).s, 403);
+    for (const bad of [board.id, 9999]) assert.equal((await admin.j('/minutes', { body: draft({ unit: board.id, decisions: [{ text: 'x', unit: bad }] }) })).s, 400, String(bad));
+    yk = (await admin.ok('/minutes', { body: draft({ unit: board.id, decisions: [
+      { text: 'ŞYK eğitim işi', due: '2026-01-20', unit: unit[0].id }, { text: 'ŞYK hac işi', due: '2026-01-20', unit: unit[1].id }, { text: 'ŞYK genel işi', due: '2026-01-20', unit: null }] }) })).id;
+    const m = await get(admin, yk); assert.equal(m.unit, board.name); assert.deepEqual(m.decisions.map((d) => d.unit), [unit[0].id, unit[1].id, null]); assert.equal(m.decisions[0].unitName, unit[0].name);
+    for (const c of [ali, veli, can]) assert.equal((await c.j(`/minutes/${yk}`)).s, 404);
+  });
+  await t('ŞYK kararları: karar birimi görünür, işaretler, sayılır, aranır; tutanak metni açılmaz', async () => {
+    const before = { a: await admin.ok('/home'), ali: await ali.ok('/home'), veli: await veli.ok('/home') };
+    assert.equal((await decide(yk)).s, 200);
+    assert.equal((await admin.ok('/home')).overdue, before.a.overdue + 3);
+    assert.equal((await ali.ok('/home')).overdue, before.ali.overdue + 1, 'only the decision of the own unit');
+    assert.equal((await veli.ok('/home')).overdue, before.veli.overdue + 1);
+    const a = await byText(ali), v = await byText(veli);
+    assert.deepEqual([a['ŞYK eğitim işi'].unit, a['ŞYK hac işi'].unit, a['ŞYK genel işi'].unit], [unit[0].name, unit[1].name, board.name]);
+    assert.deepEqual([!!a['ŞYK eğitim işi'].canMark, !!a['ŞYK hac işi'].canMark, !!a['ŞYK genel işi'].canMark], [true, false, false]);
+    assert.deepEqual([!!v['ŞYK eğitim işi'].canMark, !!v['ŞYK hac işi'].canMark, !!v['ŞYK genel işi'].canMark], [false, true, false]);
+    for (const list of [a, v]) for (const d of Object.values(list).filter((x) => x.text.startsWith('ŞYK '))) assert.ok(!d.minute && !JSON.stringify(d).includes(yk));
+    for (const c of [ali, veli, can]) { assert.equal((await c.j(`/minutes/${yk}`)).s, 404); assert.ok(!(await minuteIds(c)).includes(yk)); }
+    const found = async (w) => Object.keys(await byText(veli, '?q=' + encodeURIComponent(w))).filter((x) => x.startsWith('ŞYK '));
+    assert.deepEqual(await found(unit[1].name.toLocaleLowerCase('tr')), ['ŞYK hac işi']);
+    assert.deepEqual(await found('yönetim kurulu'), ['ŞYK genel işi']);
+    ykd = (await get(admin, yk)).decisions.map((d) => d.id);
+    for (const [c, i, code] of [[veli, 0, 403], [ali, 1, 403], [ali, 2, 403], [veli, 2, 403], [can, 0, 200], [veli, 1, 200], [admin, 2, 200]]) assert.equal((await c.j(`/decisions/${ykd[i]}`, { body: { done: true } })).s, code, `${i} ${code}`);
+    await can.ok(`/decisions/${ykd[0]}`, { body: { done: false } });
+    assert.equal((await veli.j(`/minutes/${yk}`)).s, 404);
+  });
+  await t('birim tutanağında başka birime verilen karar: iki birim de işaretler, gecikme karar birimine yazılır', async () => {
+    const before = { ali: await ali.ok('/home'), veli: await veli.ok('/home') };
+    const id = (await ali.ok('/minutes', { body: draft({ decisions: [{ text: 'hac birimine iş', due: '2026-01-20', unit: unit[1].id }] }) })).id;
+    assert.equal((await decide(id)).s, 200);
+    assert.equal((await ali.ok('/home')).overdue, before.ali.overdue); assert.equal((await veli.ok('/home')).overdue, before.veli.overdue + 1);
+    const d = (await byText(veli))['hac birimine iş']; assert.equal(d.unit, unit[1].name); assert.ok(d.canMark && !d.minute);
+    assert.equal((await veli.j(`/minutes/${id}`)).s, 404);
+    for (const c of [veli, can]) await c.ok(`/decisions/${d.id}`, { body: { done: c === veli } });
+  });
+  await t('karar birimi: eski sayfa göndermezse korunur, null siler; kapalı birim yalnız eskisinde kalır', async () => {
+    let m = await get(admin, yk);
+    const save = async (decisions, extra = {}) => { const r = await admin.j(`/minutes/${yk}`, { body: { ...draft({ unit: board.id }), ...extra, decisions, rev: m.rev } }); m = await get(admin, yk); return r; };
+    assert.equal((await save(m.decisions.map(({ unit: _, unitName, ...d }) => d))).s, 200);
+    assert.deepEqual(m.decisions.map((d) => d.unit), [unit[0].id, unit[1].id, null]);
+    const spare = (await admin.ok('/admin/units', { body: { name: 'Geçici' } }), (await me(admin)).units.find((u) => u.name === 'Geçici').id);
+    assert.equal((await save([...m.decisions.slice(0, 2), { ...m.decisions[2], unit: spare }])).s, 200);
+    await admin.ok(`/admin/units/${spare}`, { body: { name: 'Geçici', active: false } });
+    assert.equal((await save(m.decisions)).s, 200, 'kept'); assert.equal(m.decisions[2].unit, spare);
+    assert.equal((await save([...m.decisions, { text: 'yeni', unit: spare }])).s, 400, 'not for a new one');
+    assert.equal((await save([{ ...m.decisions[0], unit: null }, ...m.decisions.slice(1)])).s, 200); assert.equal(m.decisions[0].unit, null);
+  });
+  await t('görev listesi: yalnız yönetici okur ve yazar; sıra korunur', async () => {
+    const rows = [{ title: 'Şube Başkanı', name: 'Uydurma Bir' }, { title: 'Şube Sekreteri', name: 'Uydurma İki' }, { title: 'Şube Basın Yayın Başkanı', name: '' }];
+    for (const c of [ali, veli, can]) { assert.equal((await c.j('/admin/roster')).s, 403); assert.equal((await c.j('/admin/roster', { body: { rows } })).s, 403); }
+    assert.equal((await anon.j('/admin/roster')).s, 401);
+    assert.deepEqual((await admin.ok('/admin/roster')).rows, []);
+    await admin.ok('/admin/roster', { body: { rows } }); assert.deepEqual((await admin.ok('/admin/roster')).rows, rows);
+    for (const bad of [{}, { rows: [{ name: 'görevsiz' }] }, { rows: [{ title: 'x'.repeat(81) }] }, { rows: Array(61).fill({ title: 'a' }) }]) assert.equal((await admin.j('/admin/roster', { body: bad })).s, 400, JSON.stringify(bad).slice(0, 40));
+    assert.deepEqual((await admin.ok('/admin/roster')).rows, rows, 'a refused list changes nothing');
+  });
+  await t('ŞYK yoklaması tutanakta kopya olarak durur; liste değişince eski rapor değişmez, birim görmez', async () => {
+    const attendance = [{ title: 'Şube Başkanı', name: 'Uydurma Bir', mark: 'y' }, { title: 'Şube Sekreteri', name: 'Uydurma İki', mark: 'n' }, { title: 'Şube Basın Yayın Başkanı', name: '', mark: 'uydurma' }];
+    const id = (await admin.ok('/minutes', { body: draft({ unit: board.id, attendees: '', lesson: 'Sabır', attendance, decisions: [{ text: 'Başlık: metin', owner: 'ŞYK\nUydurma Bir\n Uydurma Bir \n' }] }) })).id;
+    let m = await get(admin, id); assert.equal(m.board, true); assert.equal(m.lesson, 'Sabır'); assert.deepEqual(m.attendance, [attendance[0], attendance[1], { ...attendance[2], mark: '' }]); assert.equal(m.decisions[0].owner, 'ŞYK\nUydurma Bir');
+    assert.equal((await decide(id)).s, 200);
+    await admin.ok('/admin/roster', { body: { rows: [{ title: 'Yeni görev', name: 'Başka' }] } });
+    for (const c of [ali, veli, can]) assert.equal((await c.j(`/minutes/${id}`)).s, 404);
+    assert.ok(!JSON.stringify(await decisions(veli)).includes('Sabır'));
+    m = await get(admin, id);
+    const { attendance: _a, lesson: _l, ...older } = draft({ unit: board.id });
+    await admin.ok(`/minutes/${id}`, { body: { ...older, decisions: m.decisions, rev: m.rev } });
+    m = await get(admin, id); assert.equal(m.attendance.length, 3); assert.equal(m.lesson, 'Sabır');
+    assert.equal((await admin.j(`/minutes/${id}`, { body: { ...draft({ unit: board.id }), attendance: [{ name: 'x' }], rev: m.rev } })).s, 400);
+    for (const bad of [{ text: 'a', owner: Array.from({ length: 11 }, (_, i) => 'k' + i).join('\n') }, { text: 'a', owner: 'x'.repeat(81) }]) assert.equal((await admin.j('/minutes', { body: draft({ unit: board.id, decisions: [bad] }) })).s, 400);
+    const own = (await ali.ok('/minutes', { body: draft({ lesson: 'birim', attendance }) })).id;
+    const u = await get(ali, own); assert.equal(u.board, false); assert.equal(u.lesson, ''); assert.deepEqual(u.attendance, []);
+  });
+  await t('rapor logosu: yalnız yönetici yükler; yalnız PNG/JPEG; oturumsuz alamaz', async () => {
+    const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), randomBytes(100)]);
+    const put = (c, body, type = 'image/png') => c.j('/admin/logo', { method: 'POST', raw: true, body, headers: { 'content-type': type } });
+    assert.equal((await ali.req('/logo')).status, 204);
+    assert.equal((await put(ali, png)).s, 403); assert.equal((await put(anon, png)).s, 401);
+    for (const bad of [Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" onload="alert(1)"/>'), Buffer.from('<html>'), Buffer.from('GIF89a....')]) assert.equal((await put(admin, bad)).s, 400);
+    assert.equal((await put(admin, Buffer.concat([png, Buffer.alloc(300 * 1024)]))).s, 413);
+    assert.equal((await put(admin, png, 'text/html')).s, 200);
+    const r = await ali.req('/logo'); assert.equal(r.headers.get('content-type'), 'image/png'); assert.equal(r.headers.get('x-content-type-options'), 'nosniff'); assert.ok(Buffer.from(await r.arrayBuffer()).equals(png));
+    assert.equal((await anon.req('/logo')).status, 401);
+    assert.equal((await ali.j('/admin/logo', { method: 'DELETE' })).s, 403);
+    await put(admin, Buffer.concat([Buffer.from([0xff, 0xd8, 0xff]), randomBytes(20)])); assert.equal((await ali.req('/logo')).headers.get('content-type'), 'image/jpeg');
+    await admin.ok('/admin/logo', { method: 'DELETE' }); assert.equal((await ali.req('/logo')).status, 204);
+  });
+  await t('0004: aynı adlı birim sıradan birim kalır, eski tutanak ve kararlar korunur', async () => {
+    const dir = STATE + '-old'; rmSync(dir, { recursive: true, force: true });
+    const d1 = (...a) => wr('d1', 'execute', 'emanet', '--local', '--persist-to', dir, ...a);
+    for (const f of ['0001_init', '0002_minutes', '0003_minute_delete']) d1('--file', `migrations/${f}.sql`);
+    d1('--command', `INSERT INTO units(name) VALUES('Şube Yönetim Kurulu (ŞYK)');
+      INSERT INTO users(id,username,name,role,unit_id,salt,pass,created_at) VALUES(1,'a','a','user',5,'s','p',0);
+      INSERT INTO minutes(id,unit_id,user_id,meeting_date,status,rev,created_at,updated_at) VALUES('m',5,1,'2026-01-01','approved','r',0,0);
+      INSERT INTO decisions(id,minute_id,pos,text,search) VALUES('d','m',0,'eski karar','eski karar')`);
+    d1('--file', 'migrations/0004_board.sql');
+    const q = (sqlText) => JSON.parse(d1('--json', '--command', sqlText))[0].results;
+    assert.deepEqual(q('SELECT name FROM units WHERE board=1'), [{ name: 'ŞYK Şube Yönetim Kurulu' }]);
+    assert.deepEqual(q("SELECT u.name,u.board,d.unit_id FROM decisions d JOIN minutes m ON m.id=d.minute_id JOIN units u ON u.id=m.unit_id"), [{ name: 'Şube Yönetim Kurulu (ŞYK)', board: 0, unit_id: null }]);
+    rmSync(dir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 100)); // the blocking commands left fetch holding sockets the server has closed
+  });
+  await t('0004 uygulanmamışsa dosya tarafı çalışmaya devam eder', async () => {
+    sql('DROP INDEX units_board'); sql('ALTER TABLE units RENAME COLUMN board TO board_off');
+    try {
+      await admin.ok('/me'); await ali.ok('/me'); await admin.ok('/admin/report'); assert.equal((await ali.init(randomBytes(10), 'once4.jpg')).s, 200);
+    } finally { sql('ALTER TABLE units RENAME COLUMN board_off TO board'); sql('CREATE UNIQUE INDEX units_board ON units(board) WHERE board=1'); }
+  });
   await t('toplantı tabloları yoksa dosya tarafı çalışmaya devam eder', async () => {
     sql('ALTER TABLE minutes RENAME TO minutes_off');
     try { assert.equal((await admin.ok('/admin/overview')).minutes, 0); await ali.ok('/files'); } finally { sql('ALTER TABLE minutes_off RENAME TO minutes'); }
