@@ -3,7 +3,7 @@ import { call, deriveKey, h, size, when, day, toast, ask, kind, icon, row, quest
 import { meetingPages } from './meetings.js';
 
 const app = document.getElementById('app');
-const S = { me: null, units: [], today: '', over: null };
+const S = { me: null, units: [], board: null, today: '', over: null };
 const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write'];
 const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
@@ -92,7 +92,7 @@ async function start() {
     history.replaceState(null, '', '/'); return location.reload();
   }
   signedIn = r.user.id;
-  S.me = r.user; S.units = r.units; S.today = r.today;
+  S.me = r.user; S.units = r.units; S.board = r.board; S.today = r.today;
   if (S.me.mustChange) return gate('Yeni şifre belirleyin', 'İlk girişte size verilen şifreyi değiştirin.', passwordForm(start));
   const g = new URLSearchParams(location.search).get('google');
   const home = { tab: 'home', arg: null, d: 0 };

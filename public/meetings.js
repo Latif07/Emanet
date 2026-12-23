@@ -14,6 +14,9 @@ function later(s, span) {
   return t.toISOString().slice(0, 10);
 }
 
+/** The first choice (the board, or "Genel") on a row of its own. */
+const leadPicker = (box) => { box.classList.add('lead'); return box; };
+
 export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView, watchView }) {
   const isAdmin = () => S.me.role === 'admin';
   const writeButton = () => h('button', { class: 'btn main wide', onclick: () => go('write') }, icon('pencil'), 'Tutanak yaz');
@@ -103,7 +106,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       section('Katılanlar', m.attendees), section('Gündem', m.agenda), section('Notlar', m.notes),
       m.decisions.length ? h('h2', {}, 'Kararlar') : null,
       ...m.decisions.map((d) => h('article', { class: 'dec' }, h('div', { class: 'in' }, h('p', { class: 'text what' }, d.text),
-        h('div', { class: 'soft' }, [d.owner && `Sorumlu: ${d.owner}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
+        h('div', { class: 'soft' }, [d.unitName && `Birim: ${d.unitName}`, d.owner && `Sorumlu: ${d.owner}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
         h('span', { class: `tag ${d.done ? 'approved' : 'pending'}` }, d.done ? 'Yapıldı' : 'Açık')),
         m.canMark ? markButton(d, again) : null)),
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
@@ -132,7 +135,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       h('p', { class: 'facts' }, `Tarih: ${shortDay(m.date)} · Yazan: ${m.user} · ${m.status === 'approved' ? `Onaylayan: ${m.decidedBy}` : `ONAYLANMAMIŞ (${STATUS[m.status]})`}`),
       table('KATILANLAR', lines(m.attendees).map((x) => [x])),
       table('GÜNDEM', lines(m.agenda).map((x) => [x])),
-      table('KARAR', m.decisions.map((d) => [d.text, [d.owner, d.due && `Son: ${shortDay(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join('\n')]), true),
+      table('KARAR', m.decisions.map((d) => [d.text, [d.unitName, d.owner, d.due && `Son: ${shortDay(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join('\n')]), true),
       table('BİLGİLENDİRME', lines(m.notes).map((x) => [x])));
   }
   function print(m) {
@@ -148,7 +151,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     const server = id ? (await call(`/minutes/${id}`)).minute : null;
     const blank = () => server
       ? { rev: server.rev, unit: server.unitId, date: server.date, attendees: server.attendees, agenda: server.agenda, notes: server.notes, decisions: server.decisions.map((d) => ({ ...d })) }
-      : { id: crypto.randomUUID(), unit: isAdmin() ? '' : S.me.unitId, date: S.today, attendees: '', agenda: '', notes: '', decisions: [] };
+      : { id: crypto.randomUUID(), unit: isAdmin() ? S.board?.id ?? '' : S.me.unitId, date: S.today, attendees: '', agenda: '', notes: '', decisions: [] };
     let draft = loadDraft(id);
     if (draft && server && draft.rev !== server.rev) {
       // closing the dialog (Escape, back button) must not count as "throw my draft away": ask again
@@ -166,11 +169,22 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     if (!alive()) return [];
     draft ||= blank();
     if (!isAdmin()) draft.unit = server?.unitId ?? S.me.unitId; // the account may have moved since the draft was started
+    else draft.unit ||= S.board?.id ?? '';
+    // Open units a decision can be for, plus closed ones that decisions of this minute already have.
+    const forDecisions = new Map(S.units.filter((u) => u.active).map((u) => [u.id, u.name]));
+    for (const d of server?.decisions || []) if (d.unit) forDecisions.set(d.unit, d.unitName);
+    for (const d of draft.decisions) {
+      // a draft from before units on decisions keeps what the server has
+      if (d.unit === undefined) d.unit = server?.decisions.find((x) => x.id === d.id)?.unit ?? null;
+      else if (d.unit && !forDecisions.has(d.unit)) d.unit = null; // the unit was closed meanwhile
+    }
     // base: the history entry of the first step, which is where leaving the screen starts from
     if (!view().step) setView({ step: 1, dec: 0, base: view().d });
     const approved = server?.status === 'approved';
-    const units = S.units.filter((u) => u.active || u.id === server?.unitId);
+    const units = [...(isAdmin() && S.board ? [S.board] : []), ...S.units.filter((u) => u.active || u.id === server?.unitId)];
+    const isBoard = () => !!S.board && +draft.unit === S.board.id; // only admins write those
     const unitName = () => isAdmin() ? units.find((u) => u.id === +draft.unit)?.name : server?.unit || S.me.unit;
+    const unitOfDecision = (d) => forDecisions.get(d.unit) || unitName();
     const saved = h('p', { class: 'soft saved', role: 'status' }, 'Yazdıklarınız bu telefonda taslak olarak saklanır.');
     let warned = false, sent = false;
     const save = () => {
@@ -217,7 +231,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
     function stepMeeting() {
       return [h('h1', {}, id ? 'Tutanağı düzenle' : 'Hangi toplantı?'),
         isAdmin() ? question(null, 'Birim') : h('p', { class: 'soft' }, `Birim: ${unitName()}`),
-        isAdmin() ? picker('Birim', units.map((u) => [u.id, u.name]), +draft.unit, (v) => { draft.unit = v; save(); return v; }) : null,
+        isAdmin() ? leadPicker(picker('Birim', units.map((u) => [u.id, u.name]), +draft.unit, (v) => { draft.unit = v; save(); return v; })) : null,
         h('label', {}, 'Toplantı tarihi', bind(draft, 'date', h('input', { type: 'date', required: true, max: S.today, value: draft.date }))),
         h('label', {}, 'Katılanlar (her satıra bir kişi)', area('attendees', 3000, 6))];
     }
@@ -227,7 +241,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
 
     function stepDecisions() {
       const i = Math.min(Math.max(0, view().dec || 0), draft.decisions.length);
-      const d = draft.decisions[i] || { text: '', owner: '', due: '', done: false }; // a new one joins the draft once something is in it
+      const d = draft.decisions[i] || { text: '', owner: '', due: '', unit: null, done: false }; // a new one joins the draft once something is in it
       const open = (n) => { setView({ dec: n }); draw(); };
       const remove = h('button', { type: 'button', class: 'btn bad', hidden: !draft.decisions.includes(d), onclick: async () => {
         if (d.text && !await ask('Bu karar silinsin mi?', 'Kararı sil')) return;
@@ -269,9 +283,16 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       drawDue();
 
       const others = draft.decisions.map((x, n) => n === i ? null : h('button', { type: 'button', class: 'item', onclick: () => open(n) },
-        h('span', { class: 'body' }, h('span', { class: 'name' }, `${n + 1}. ${x.text || '(boş)'}`), h('span', { class: 'meta' }, x.owner)), h('span', { class: 'link' }, 'Değiştir'))).filter(Boolean);
+        h('span', { class: 'body' }, h('span', { class: 'name' }, `${n + 1}. ${x.text || '(boş)'}`), h('span', { class: 'meta' }, [unitOfDecision(x), x.owner].filter(Boolean).join(' · '))), h('span', { class: 'link' }, 'Değiştir'))).filter(Boolean);
+
+      // null: no unit of its own, so it follows the minute. In a board minute that is "Genel".
+      const own = isBoard() ? 0 : +draft.unit;
+      const choices = [...(own ? [] : [[0, 'Genel']]), ...forDecisions];
+      if (own && !forDecisions.has(own)) choices.unshift([own, unitName()]);
+      const unitBox = picker('Hangi birim?', choices, d.unit ?? own, (v) => { d.unit = v === own ? null : v; commit(); return v; });
 
       return [h('p', { class: 'soft' }, `${i + 1}. karar`), h('h1', {}, 'Hangi karar alındı?'), text,
+        question(null, 'Hangi birim?'), own ? unitBox : leadPicker(unitBox),
         question(null, 'Kim yapacak?'), ownerBox,
         question(null, 'Ne zamana kadar?'), dueBox,
         h('label', { class: 'checkline' }, h('input', { type: 'checkbox', class: 'check', checked: !!d.done, onchange: (e) => { d.done = e.target.checked; commit(); } }), 'Bu karar yapıldı'),
@@ -297,7 +318,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         part('Notlar', draft.notes.trim(), 2),
         h('h2', {}, `Kararlar (${draft.decisions.length})`),
         ...draft.decisions.map((d, n) => h('article', { class: 'dec' }, h('div', { class: 'in' }, h('p', { class: 'text what' }, d.text),
-          h('div', { class: 'soft' }, [d.owner, d.due && `Son tarih: ${day(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join(' · ')),
+          h('div', { class: 'soft' }, [unitOfDecision(d), d.owner, d.due && `Son tarih: ${day(d.due)}`, d.done && 'Yapıldı'].filter(Boolean).join(' · ')),
           h('button', { type: 'button', class: 'link', 'aria-label': `${n + 1}. kararı değiştir`, onclick: () => jump(3, { dec: n }) }, 'Değiştir', icon('next'))))),
         draft.decisions.length ? null : h('button', { type: 'button', class: 'btn', onclick: () => jump(3, { dec: 0 }) }, icon('plus'), 'Karar ekle'),
         h('p', { class: 'visible' }, icon('eye'), h('span', {}, 'Onaylanınca kararlar bütün hesaplarda görünür.')),

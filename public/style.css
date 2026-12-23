@@ -74,6 +74,7 @@ select.auto{width:auto}
 .opts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .opts button{display:flex;align-items:center;justify-content:center;gap:8px;min-height:56px;padding:8px 10px;border:2px solid var(--line);border-radius:16px;background:var(--card);font-weight:700;font-size:17px;overflow-wrap:anywhere}
 .opts button:last-child:nth-child(odd){grid-column:1/-1}
+.opts.lead button:first-child{grid-column:1/-1}.opts.lead button:last-child:nth-child(odd){grid-column:auto}.opts.lead button:last-child:nth-child(even){grid-column:1/-1}
 .opts button[aria-pressed=true]{background:var(--primary);border-color:var(--primary);color:#fff}
 .sh{display:flex;align-items:center;gap:10px;margin-top:4px}
 .stepn{width:36px;height:36px;border-radius:50%;background:var(--strong);color:var(--on-strong);display:grid;place-items:center;font-size:18px;flex:none}
