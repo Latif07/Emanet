@@ -368,7 +368,7 @@ async function admin(env, me, req, url, path, b) {
   if (m === 'POST' && (x = /^\/files\/([\w-]{36})\/(approve|reject|restore)$/.exec(path))) {
     return x[2] === 'approve' ? approve(env, me, x[1]) : x[2] === 'reject' ? reject(env, me, x[1], b.reason) : restore(env, me, x[1]);
   }
-  if (m === 'POST' && (x = /^\/minutes\/([\w-]{36})\/(approve|reject)$/.exec(path))) return minuteAdminRoute(env, me, x[1], x[2], b);
+  if (m === 'POST' && (x = /^\/minutes\/([\w-]{36})\/(approve|reject|delete)$/.exec(path))) return minuteAdminRoute(env, me, x[1], x[2], b);
   return fail(404, 'Bulunamadı.');
 }
 

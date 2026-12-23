@@ -99,6 +99,11 @@ export function meetingPages({ S, go, modal, form, field }) {
         m.canMark ? markButton(d, again) : null)),
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
       h('button', { class: 'btn', onclick: () => print(m) }, 'PDF / Yazdır'),
+      isAdmin() ? h('button', { class: 'btn bad', onclick: async () => {
+        const yes = await choose('Tutanak silinsin mi?', 'Tutanak ve kararları kimse göremez.', [[true, 'Sil', 'bad'], [false, 'Vazgeç']]);
+        if (!yes) return;
+        try { await call(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } }); dropDraft(id); toast('Tutanak silindi.'); go('minutes'); } catch (err) { toast(err.message); again(); }
+      } }, 'Tutanağı sil') : null,
       printView(m),
     ];
   }

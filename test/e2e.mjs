@@ -273,6 +273,23 @@ try {
     await admin.ok(`/decisions/${d1}`, { body: { done: false } }); assert.equal((await decisions(veli)).length, 2);
     await ali.ok(`/decisions/${d2}`, { body: { done: true } });
   });
+  await t('tutanak: yalnız yönetici siler; silinen hiçbir yerde görünmez', async () => {
+    const id = randomUUID();
+    await ali.ok('/minutes', { body: { id, date: '2026-01-05', agenda: 'silinecek gündem', decisions: [{ text: 'silinecek karar' }] } });
+    let m = (await admin.ok(`/minutes/${id}`)).minute;
+    await admin.ok(`/admin/minutes/${id}/approve`, { body: { rev: m.rev } });
+    m = (await admin.ok(`/minutes/${id}`)).minute;
+    assert.equal((await ali.j(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } })).s, 403);
+    assert.equal((await admin.j(`/admin/minutes/${id}/delete`, { body: { rev: 'eski' } })).s, 409);
+    await admin.ok(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } });
+    for (const who of [admin, ali]) {
+      assert.equal((await who.j(`/minutes/${id}`)).s, 404);
+      assert.ok(!(await who.ok('/minutes')).minutes.some((x) => x.id === id));
+      assert.equal((await who.ok('/decisions?q=silinecek')).decisions.length, 0);
+    }
+    assert.equal((await admin.j(`/decisions/${m.decisions[0].id}`, { body: { done: true } })).s, 404);
+    assert.ok((await admin.ok('/admin/log')).log.some((l) => l.action === 'tutanak sildi'));
+  });
   await t('tutanak: onaylananı yalnız yönetici düzenler; işaretler ve kimlikler korunur', async () => {
     let m = await get(ali, m1); assert.equal(m.canEdit, false);
     const before = m.decisions;

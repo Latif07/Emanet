@@ -22,7 +22,7 @@ const SELECT = `SELECT m.*, u.name user_name, n.name unit_name, a.name decided_n
   FROM minutes m JOIN users u ON u.id=m.user_id JOIN units n ON n.id=m.unit_id LEFT JOIN users a ON a.id=m.decided_by`;
 
 async function minuteFor(env, user, id) {
-  const m = await env.DB.prepare(`${SELECT} WHERE m.id=?`).bind(id).first();
+  const m = await env.DB.prepare(`${SELECT} WHERE m.id=? AND m.deleted_at IS NULL`).bind(id).first();
   // A minute you may not read looks like it does not exist.
   if (!m || !canRead(user, m)) fail(404, 'Tutanak bulunamadı.');
   return m;
@@ -35,7 +35,8 @@ const summary = (m) => ({
 });
 
 async function list(env, user, q) {
-  const where = isAdmin(user) ? '1' : "((m.user_id=?1 AND m.status<>'approved') OR (m.status='approved' AND m.unit_id=?2))";
+  const mine = isAdmin(user) ? '1' : "((m.user_id=?1 AND m.status<>'approved') OR (m.status='approved' AND m.unit_id=?2))";
+  const where = `m.deleted_at IS NULL AND ${mine}`;
   const args = isAdmin(user) ? [] : [user.id, user.unit_id];
   const skip = Math.max(0, +q.get('skip') || 0);
   const { results } = await env.DB.prepare(`SELECT m.id,m.meeting_date,m.unit_id,m.status,m.reject_reason,substr(m.agenda,1,120) agenda,u.name user_name,n.name unit_name
@@ -153,9 +154,19 @@ export async function minuteRoute(env, user, method, id, q, b) {
   return fail(404, 'Bulunamadı.');
 }
 
+/** Hides the minute and its decisions from every screen; the row is kept in the database. */
+async function remove(env, user, m, b) {
+  if (b.rev !== m.rev) fail(409, STALE, { code: 'stale' });
+  const r = await env.DB.prepare('UPDATE minutes SET deleted_at=?, rev=? WHERE id=? AND rev=?').bind(Date.now(), randomHex(16), m.id, m.rev).run();
+  if (!r.meta.changes) fail(409, STALE, { code: 'stale' });
+  await log(env, user, 'tutanak sildi', { unit: m.unit_id, detail: m.meeting_date }).run();
+  return json({ ok: true });
+}
+
 /** Reached through /api/admin/ only, so the caller is already known to be an admin. */
 export async function minuteAdminRoute(env, user, id, action, b) {
   const m = await minuteFor(env, user, id);
+  if (action === 'delete') return remove(env, user, m, b);
   if (m.status !== 'pending') fail(409, 'Bu tutanak artık onay beklemiyor.');
   if (b.rev !== m.rev) fail(409, STALE, { code: 'stale' });
   const approve = action === 'approve';
@@ -169,12 +180,12 @@ export async function minuteAdminRoute(env, user, id, action, b) {
 
 // Part of the admin overview that the files screens need too: a database that has not had
 // migration 0002 applied yet must not take those screens down.
-export const waitingMinutes = (env) => env.DB.prepare("SELECT COUNT(*) n FROM minutes WHERE status='pending'").first()
+export const waitingMinutes = (env) => env.DB.prepare("SELECT COUNT(*) n FROM minutes WHERE status='pending' AND deleted_at IS NULL").first()
   .then((r) => r.n, (e) => (console.error('minutes', e.message), 0));
 
 async function decisionList(env, user, q) {
   const done = q.get('status') === 'done';
-  const where = ["m.status='approved'", 'd.done=?'], args = [done ? 1 : 0];
+  const where = ["m.status='approved'", 'm.deleted_at IS NULL', 'd.done=?'], args = [done ? 1 : 0];
   const word = fold(text(q.get('q'), 60));
   if (word) {
     // Search covers only what this list shows: decision text, responsible person and unit name.
@@ -201,7 +212,7 @@ async function decisionList(env, user, q) {
 
 async function mark(env, user, id, done) {
   if (typeof done !== 'boolean') fail(400, 'Geçersiz istek.');
-  const d = await env.DB.prepare("SELECT d.done,d.text,d.minute_id,m.unit_id FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.id=? AND m.status='approved'").bind(id).first() || fail(404, 'Karar bulunamadı.');
+  const d = await env.DB.prepare("SELECT d.done,d.text,d.minute_id,m.unit_id FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.id=? AND m.status='approved' AND m.deleted_at IS NULL").bind(id).first() || fail(404, 'Karar bulunamadı.');
   if (!sameUnit(user, d)) fail(403, 'Bu kararı yalnız ilgili birim veya yönetici işaretleyebilir.');
   if (!!d.done === done) return json({ ok: true });
   await env.DB.batch([

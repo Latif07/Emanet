@@ -28,7 +28,7 @@ Arama da yalnız karar metni, sorumlu ve birim adında yapılır. **Gizli kalmas
 | Onay sırasında değişiklik | Yönetici yalnız ekranda gördüğü hâli onaylar | Okunmamış metin yayınlanmasın |
 | Geri çevirme sebebi | Zorunlu | Yazan neyi düzelteceğini bilsin |
 | Sorumlu ve son tarih | İsteğe bağlı | Her kararın tarihi olmayabilir |
-| Silme | Yok | İlk sürümde istenmedi |
+| Silme | Yalnız yönetici; kayıt veritabanında gizli durur | Yanlış onaylanan tutanak kaldırılabilsin, iz kalsın |
 | PDF | Tarayıcının yazdırması | Ek kütüphane yok, güvenlik kuralı (CSP) aynı kalır |
 | Sınırlar | 50 karar; karar 1000, katılanlar 3000, gündem 5000, notlar 10000 karakter | Ücretsiz plan |
 
