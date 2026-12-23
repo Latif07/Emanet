@@ -83,9 +83,9 @@ export class Uploader {
   }
   async #duplicate(i, d) {
     if (this.#dupAll && !(this.#dupAll === 'replace' && !d.canReplace)) return this.#dupAll;
-    const more = this.items.some((x) => x.state === 'wait'), box = h('input', { type: 'checkbox', style: 'width:22px;min-height:22px;height:22px' });
+    const more = this.items.some((x) => x.state === 'wait'), box = h('input', { type: 'checkbox', class: 'check' });
     const pick = await choose('Bu dosya daha önce yüklenmiş', `${i.file.name}: aynı dosyayı ${d.user}, ${when(d.at)} tarihinde "${d.name}" adıyla yüklemiş.`, [['skip', 'Vazgeç, yükleme', 'main'], ['keep', 'İkisi de kalsın'], ...(d.canReplace ? [['replace', 'Eskisinin yerine koy']] : [])],
-      more ? h('label', { style: 'display:flex;gap:10px;align-items:center;font-size:16px' }, box, 'Kalan dosyalara da uygula') : null) || 'skip';
+      more ? h('label', { class: 'checkline' }, box, 'Kalan dosyalara da uygula') : null) || 'skip';
     if (box.checked) this.#dupAll = pick; return pick;
   }
 }

@@ -21,7 +21,7 @@ Adresi açıp ilk yönetici hesabını oluşturun, sonra `npx wrangler secret de
 4. Kimlik bilgisi: **OAuth client ID → Web application**. Yönlendirme adresi:
    `https://emanet.HESAP.workers.dev/api/google/callback`
 5. `npx wrangler secret put GOOGLE_CLIENT_ID` ve `npx wrangler secret put GOOGLE_CLIENT_SECRET`
-6. Uygulamada **Yönetim → Google Drive → Bağla**. Caminin Google hesabını seçin.
+6. Uygulamada **Rapor ve yönetim → Google Drive → Google Drive'ı bağla**. Caminin Google hesabını seçin.
 
 Uygulama Drive'da kendi `Emanet` klasörünü açar. Klasörü elle taşıyabilirsiniz.
 

@@ -1,6 +1,6 @@
 import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, log, randomHex, sameText, sha256, text } from './util.js';
 import * as drive from './drive.js';
-import { decisionRoute, minuteAdminRoute, minuteRoute, waitingMinutes } from './minutes.js';
+import { decisionRoute, homeCounts, minuteAdminRoute, minuteRoute, waitingMinutes } from './minutes.js';
 
 const DAY = 86400e3;
 const HIDDEN = "status NOT IN ('uploading','deleted','expired')";
@@ -432,6 +432,7 @@ async function route(req, env, url) {
     if (me.role !== 'admin') fail(403, 'Yetkiniz yok.');
     return admin(env, me, req, url, path.slice(6), b);
   }
+  if (m === 'GET' && path === '/home') return homeCounts(env, me);
   if ((x = /^\/minutes(?:\/([\w-]{36}))?$/.exec(path))) return minuteRoute(env, me, m, x[1], url.searchParams, b);
   if ((x = /^\/decisions(?:\/([\w-]{36}))?$/.exec(path))) return decisionRoute(env, me, m, x[1], url.searchParams, b);
   if (path === '/files') {

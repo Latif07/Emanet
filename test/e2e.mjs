@@ -309,6 +309,19 @@ try {
     const all = (await admin.ok('/admin/log')).log.map((l) => l.action);
     for (const a of ['tutanak yazdı', 'tutanak onayladı', 'tutanak düzenledi', 'karar yapıldı', 'kararı yeniden açtı']) assert.ok(all.includes(a), a);
   });
+  await t('ana sayfa sayıları: açık kararları herkes sayar, gecikeni yalnız işaretleyebilen', async () => {
+    assert.equal((await anon.j('/home')).s, 401);
+    const before = { a: await admin.ok('/home'), mine: await ali.ok('/home'), other: await veli.ok('/home') };
+    const id = (await admin.ok('/minutes', { body: draft({ unit: unit[1].id, decisions: [{ text: 'gecikmiş', due: '2026-01-20' }, { text: 'ileride', due: '2099-01-01' }, { text: 'tarihsiz' }, { text: 'bitmiş', due: '2026-01-20', done: true }] }) })).id;
+    assert.deepEqual(await admin.ok('/home'), before.a, 'unapproved minutes are not counted');
+    assert.equal((await decide(id)).s, 200);
+    const a = await admin.ok('/home'), mine = await ali.ok('/home'), other = await veli.ok('/home');
+    assert.deepEqual(Object.keys(a).sort(), ['open', 'overdue', 's']);
+    for (const [now, was] of [[a, before.a], [mine, before.mine], [other, before.other]]) assert.equal(now.open, was.open + 3);
+    assert.equal(a.overdue, before.a.overdue + 1); assert.equal(other.overdue, before.other.overdue + 1); assert.equal(mine.overdue, before.mine.overdue, 'another unit');
+    await admin.ok(`/admin/minutes/${id}/delete`, { body: { rev: (await get(admin, id)).rev } });
+    assert.deepEqual(await admin.ok('/home'), before.a, 'deleted minutes are not counted');
+  });
   await t('toplantı tabloları yoksa dosya tarafı çalışmaya devam eder', async () => {
     sql('ALTER TABLE minutes RENAME TO minutes_off');
     try { assert.equal((await admin.ok('/admin/overview')).minutes, 0); await ali.ok('/files'); } finally { sql('ALTER TABLE minutes_off RENAME TO minutes'); }

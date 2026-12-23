@@ -224,6 +224,16 @@ async function mark(env, user, id, done) {
   return json({ ok: true });
 }
 
+/** Counts for the home screen: open decisions (every account sees them) and the overdue ones of those the user can mark. */
+export async function homeCounts(env, user) {
+  const today = localParts(Date.now(), env.TIMEZONE).date;
+  const unit = isAdmin(user) ? '' : ' AND m.unit_id=?2';
+  const r = await env.DB.prepare(`SELECT COUNT(*) open, SUM(d.due<>'' AND d.due<?1${unit}) overdue
+    FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.done=0 AND m.status='approved' AND m.deleted_at IS NULL`)
+    .bind(today, ...(isAdmin(user) ? [] : [user.unit_id])).first();
+  return json({ open: r.open, overdue: r.overdue || 0 });
+}
+
 export async function decisionRoute(env, user, method, id, q, b) {
   if (method === 'GET' && !id) return decisionList(env, user, q);
   if (method === 'POST' && id) return mark(env, user, id, b.done);
