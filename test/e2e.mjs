@@ -1,7 +1,7 @@
 // node test/e2e.mjs  |  BIG_MB=300 ile büyük video denemesi
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
-import { createHash, pbkdf2Sync, randomBytes } from 'node:crypto';
+import { createHash, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { g, server, SECRETS } from './fake-google.mjs';
 import { Uploader } from '../public/upload.js';
@@ -206,6 +206,95 @@ try {
   });
   await t('iptal edilen Google izni anlaşılır hata verir', async () => {
     const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); assert.equal((await ali.init(randomBytes(10), 'q.jpg')).code, 'google'); g.revoke = false; assert.equal(await statusOf(admin, id), 'pending'); await approve(admin, id);
+  });
+  /* ---------- toplantılar ---------- */
+  let m1, d1, d2;
+  const get = async (c, id) => (await c.ok(`/minutes/${id}`)).minute;
+  const minuteIds = async (c) => (await c.ok('/minutes')).minutes.map((m) => m.id);
+  const decisions = async (c, q = '') => (await c.ok('/decisions' + q)).decisions;
+  const decide = async (id, action = 'approve', body = {}) => admin.j(`/admin/minutes/${id}/${action}`, { body: { rev: (await get(admin, id)).rev, ...body } });
+  const draft = (extra = {}) => ({ id: randomUUID(), date: '2026-01-15', attendees: 'GİZLİKATILIMCI\nAyşe', agenda: 'GİZLİGÜNDEM', notes: 'GİZLİNOT <img src=x onerror=alert(1)>', decisions: [{ text: 'İSKELE kurulacak', owner: 'Işık Şahin', due: '2026-02-01' }, { text: 'Halı yıkanacak', owner: '', due: '' }, { text: '', owner: '', due: '' }], ...extra });
+  await t('tutanak: birim kullanıcısı yalnız kendi birimine yazar; geçersiz veri reddedilir', async () => {
+    assert.equal((await anon.j('/minutes')).s, 401); assert.equal((await anon.j('/decisions')).s, 401);
+    assert.equal((await ali.j('/minutes', { body: draft(), headers: { 'x-emanet': '' } })).s, 403);
+    assert.equal((await ali.j('/minutes', { body: draft({ unit: unit[1].id }) })).s, 403);
+    for (const bad of [{ date: '15.01.2026' }, { date: '2099-01-01' }, { notes: 'x'.repeat(10001) }, { decisions: [{ owner: 'sahipsiz' }] }, { decisions: [{ text: 'a', due: 'yarın' }] }, { decisions: Array(51).fill({ text: 'a' }) }, { attendees: '', agenda: '', notes: '', decisions: [] }, { id: 'x' }]) assert.equal((await ali.j('/minutes', { body: draft(bad) })).s, 400, JSON.stringify(bad).slice(0, 60));
+    assert.equal((await admin.j('/minutes', { body: draft() })).s, 400, 'admin must choose a unit');
+    const d = draft(); m1 = (await ali.ok('/minutes', { body: d })).id; assert.equal(m1, d.id);
+    const again = await ali.j('/minutes', { body: d }); assert.equal(again.s, 409); assert.equal(again.code, 'exists');
+    assert.equal((await veli.j('/minutes', { body: d })).s, 409); assert.equal((await get(ali, m1)).decisions.length, 2);
+  });
+  await t('tutanak: onaylanmadan yalnız yazan ve yönetici görür', async () => {
+    for (const c of [ali, admin]) { assert.ok((await minuteIds(c)).includes(m1)); assert.equal((await get(c, m1)).status, 'pending'); }
+    for (const c of [veli, can]) { assert.ok(!(await minuteIds(c)).includes(m1)); assert.equal((await c.j(`/minutes/${m1}`)).s, 404); assert.equal((await c.j(`/minutes/${m1}`, { body: draft() })).s, 404); }
+    for (const c of [ali, veli, can, admin]) assert.equal((await decisions(c)).length, 0);
+    assert.equal((await admin.ok('/admin/overview')).minutes, 1);
+    const id = (await get(ali, m1)).decisions[0].id;
+    for (const c of [ali, admin, veli]) assert.equal((await c.j(`/decisions/${id}`, { body: { done: true } })).s, 404);
+  });
+  await t('tutanak: yönetici olmayan onaylayamaz; geri çevrilen sebebiyle görünür, düzeltilip yeniden gönderilir', async () => {
+    const { rev } = await get(ali, m1);
+    for (const c of [ali, veli, can]) for (const a of ['approve', 'reject']) assert.equal((await c.j(`/admin/minutes/${m1}/${a}`, { body: { rev, reason: 'x' } })).s, 403);
+    assert.equal((await decide(m1, 'reject')).s, 400, 'reason required');
+    assert.equal((await decide(m1, 'reject', { reason: 'Eksik' })).s, 200);
+    let m = await get(ali, m1); assert.equal(m.status, 'rejected'); assert.equal(m.reason, 'Eksik'); assert.equal(m.canEdit, true);
+    assert.equal((await can.j(`/minutes/${m1}`)).s, 404); assert.equal((await decide(m1)).s, 409);
+    assert.equal((await ali.j(`/minutes/${m1}`, { body: { ...draft(), rev: 'eski' } })).s, 409);
+    assert.equal((await ali.j(`/minutes/${m1}`, { body: { ...draft(), unit: unit[1].id, rev: m.rev } })).s, 403);
+    await ali.ok(`/minutes/${m1}`, { body: { ...draft(), decisions: m.decisions, rev: m.rev } });
+    m = await get(ali, m1); assert.equal(m.status, 'pending'); assert.equal(m.reason, null);
+  });
+  await t('tutanak: yönetici yalnız gördüğü hâli onaylayabilir', async () => {
+    const seenByAdmin = (await get(admin, m1)).rev, m = await get(ali, m1);
+    await ali.ok(`/minutes/${m1}`, { body: { ...draft(), decisions: m.decisions, rev: m.rev } });
+    const r = await admin.j(`/admin/minutes/${m1}/approve`, { body: { rev: seenByAdmin } }); assert.equal(r.s, 409); assert.equal(r.code, 'stale');
+    assert.equal((await decide(m1)).s, 200); assert.equal((await get(admin, m1)).status, 'approved'); assert.equal((await decide(m1)).s, 409);
+  });
+  await t('tutanak: onaylanan tutanağın tamamını yalnız o birim ve yönetici görür', async () => {
+    for (const c of [ali, can, admin]) { assert.equal((await get(c, m1)).attendees, 'GİZLİKATILIMCI\nAyşe'); assert.ok((await minuteIds(c)).includes(m1)); }
+    assert.equal((await veli.j(`/minutes/${m1}`)).s, 404); assert.ok(!(await minuteIds(veli)).includes(m1));
+  });
+  await t('kararlar: herkes görür, tutanaktan başka hiçbir şey sızmaz', async () => {
+    const other = await decisions(veli); assert.equal(other.length, 2); [d1, d2] = other.map((d) => d.id);
+    assert.deepEqual(Object.keys(other[0]).sort(), ['date', 'done', 'due', 'id', 'owner', 'text', 'unit']);
+    assert.equal(other[0].text, 'İSKELE kurulacak', 'dated decisions first'); assert.equal(other[0].unit, unit[0].name);
+    assert.ok(!JSON.stringify(other).includes('GİZLİ')); assert.ok(!JSON.stringify(other).includes(m1));
+    for (const w of ['GİZLİ', 'gizlinot', 'Ayşe', '%']) assert.equal((await decisions(veli, '?q=' + encodeURIComponent(w))).length, 0, w);
+    for (const w of ['iskele', 'ışık ŞAHİN']) assert.equal((await decisions(veli, '?q=' + encodeURIComponent(w))).length, 1, w);
+    assert.equal((await decisions(veli, '?q=' + encodeURIComponent(unit[0].name.toLocaleLowerCase('tr')))).length, 2);
+    assert.equal((await decisions(can))[0].minute, m1);
+    for (const w of ['ş'.repeat(60), "x' OR 1=1 --", '_']) assert.equal((await decisions(veli, '?q=' + encodeURIComponent(w))).length, 0, w);
+  });
+  await t('kararlar: yapıldı/yeniden aç yalnız o birim ve yönetici', async () => {
+    assert.equal((await veli.j(`/decisions/${d1}`, { body: { done: true } })).s, 403);
+    assert.equal((await ali.j(`/decisions/${d1}`, { body: { done: 'evet' } })).s, 400);
+    await can.ok(`/decisions/${d1}`, { body: { done: true } });
+    assert.equal((await decisions(veli)).length, 1); assert.equal((await decisions(veli, '?status=done'))[0].id, d1);
+    await admin.ok(`/decisions/${d1}`, { body: { done: false } }); assert.equal((await decisions(veli)).length, 2);
+    await ali.ok(`/decisions/${d2}`, { body: { done: true } });
+  });
+  await t('tutanak: onaylananı yalnız yönetici düzenler; işaretler ve kimlikler korunur', async () => {
+    let m = await get(ali, m1); assert.equal(m.canEdit, false);
+    const before = m.decisions;
+    for (const [c, code] of [[ali, 403], [can, 403], [veli, 404]]) assert.equal((await c.j(`/minutes/${m1}`, { body: { ...draft(), rev: m.rev } })).s, code);
+    const stale = (await get(admin, m1)).rev; await ali.ok(`/decisions/${d1}`, { body: { done: true } });
+    assert.equal((await admin.j(`/minutes/${m1}`, { body: { ...draft(), rev: stale } })).s, 409, 'a newer mark is not overwritten');
+    m = await get(admin, m1); await admin.ok(`/minutes/${m1}`, { body: { ...draft(), notes: 'düzeltildi', decisions: m.decisions, rev: m.rev } });
+    m = await get(admin, m1); assert.equal(m.status, 'approved'); assert.equal(m.notes, 'düzeltildi'); assert.deepEqual(m.decisions.map((d) => [d.id, d.done]), before.map((d) => [d.id, true]));
+  });
+  await t('tutanak: başka tutanağın karar kimliği ele geçirilemez; 50 karar tek istekte', async () => {
+    const id = (await veli.ok('/minutes', { body: draft({ decisions: [{ id: d1, text: 'ele geçirme', done: true }] }) })).id;
+    assert.notEqual((await get(veli, id)).decisions[0].id, d1); assert.equal((await get(admin, m1)).decisions[0].text, 'İSKELE kurulacak');
+    assert.equal((await ali.j(`/minutes/${id}`)).s, 404);
+    const big = (await admin.ok('/minutes', { body: draft({ unit: unit[1].id, decisions: Array.from({ length: 50 }, (_, i) => ({ text: 'madde ' + i })) }) })).id;
+    assert.equal((await get(admin, big)).decisions.length, 50); assert.equal((await decide(big)).s, 200);
+    assert.equal((await get(veli, big)).decisions[49].text, 'madde 49'); assert.equal((await ali.j(`/minutes/${big}`)).s, 404);
+    const all = (await admin.ok('/admin/log')).log.map((l) => l.action);
+    for (const a of ['tutanak yazdı', 'tutanak onayladı', 'tutanak düzenledi', 'karar yapıldı', 'kararı yeniden açtı']) assert.ok(all.includes(a), a);
+  });
+  await t('toplantı tabloları yoksa dosya tarafı çalışmaya devam eder', async () => {
+    sql('ALTER TABLE minutes RENAME TO minutes_off');
+    try { assert.equal((await admin.ok('/admin/overview')).minutes, 0); await ali.ok('/files'); } finally { sql('ALTER TABLE minutes_off RENAME TO minutes'); }
   });
   await t('kapatılan hesap hemen düşer; hatalı girişler kilitlenir', async () => {
     const us = (await admin.ok('/admin/users')).users; await admin.ok(`/admin/users/${us.find((u) => u.username === 'veli').id}/active`, { body: { active: false } }); assert.equal((await veli.j('/files')).s, 401); assert.equal((await veli.login('veli', 'yenisifre')).s, 401);

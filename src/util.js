@@ -59,3 +59,8 @@ export const cleanName = (s) => {
   return n || 'dosya';
 };
 export const text = (s, max) => String(s ?? '').trim().slice(0, max);
+
+/** Audit log statement; the caller runs it or puts it in a batch. */
+export const log = (env, user, action, { file, unit, detail = '' } = {}) =>
+  env.DB.prepare('INSERT INTO log(at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?)')
+    .bind(Date.now(), user?.id ?? null, user?.name ?? 'Sistem', action, file?.id ?? null, unit ?? file?.unit_id ?? null, detail || file?.name || '');
