@@ -1,12 +1,10 @@
 # Kurulum (yaklaşık yarım saat)
 
 ## 1. Cloudflare
-Panelde **R2**'yi bir kez etkinleştirin (kart isteyebilir). Sonra proje klasöründe:
+Kart veya R2 gerekmez. D1 veritabanı `emanet` oluşturuldu ve kimliği `wrangler.jsonc` içinde. Proje klasöründe:
 
     npm install
     npx wrangler login
-    npx wrangler d1 create emanet            # çıkan database_id'yi wrangler.jsonc'ye yazın
-    npx wrangler r2 bucket create emanet-bekleyen
     npm run deploy                           # adresi not edin: https://emanet.HESAP.workers.dev
     npx wrangler secret put APP_SECRET       # en az 32 karakter rastgele metin
     npx wrangler secret put SETUP_KEY        # ilk yönetici için tek kullanımlık anahtar

@@ -3,7 +3,7 @@ import { call, deriveKey, h, size, when, day, toast, ask, kind } from './lib.js'
 
 const app = document.getElementById('app');
 const S = { me: null, units: [], today: '', tab: '', over: null, manage: 'users' };
-const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
+const STATUS = { pending: 'Onay bekliyor', transferring: 'Onaylanıyor', approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
 const uploader = new Uploader(() => S.tab === 'upload' && drawQueue());
 
@@ -159,9 +159,9 @@ function fileDialog(f, changed) {
 
 /* ---------- onay ---------- */
 let approving = null;
-async function approveFile(f, onprogress) {
+async function approveFile(f) {
   for (let miss = 0; ;) {
-    try { const r = await call(`/admin/files/${f.id}/approve`, { body: {} }); if (r.done) return; miss = 0; onprogress(r.progress); } catch (e) {
+    try { await call(`/admin/files/${f.id}/approve`, { body: {} }); return; } catch (e) {
       if (![0, 500, 502, 503].includes(e.status) || ++miss > 5) throw e;
       await new Promise((r) => setTimeout(r, 1500 * 2 ** miss));
     }
@@ -175,27 +175,27 @@ async function reviewPage() {
     if (approving) return toast('Önceki onay sürüyor.');
     approving = batch; all.disabled = true; let done = 0;
     for (const f of batch) {
-      const row = rows.get(f.id); row.bar.hidden = false; row.btns.hidden = true;
-      try { await approveFile(f, (p) => { row.bar.value = p; }); done++; row.el.remove(); rows.delete(f.id); } catch (e) {
-        row.bar.hidden = true; row.btns.hidden = false; row.err.textContent = e.message; toast(e.message); if (e.code === 'google' || e.status === 507) break;
+      const row = rows.get(f.id); row.btns.hidden = true;
+      try { await approveFile(f); done++; row.el.remove(); rows.delete(f.id); } catch (e) {
+        row.btns.hidden = false; row.err.textContent = e.message; toast(e.message); if (e.code === 'google' || e.status === 507) break;
       }
     }
     approving = null; if (done) toast(`${done} dosya Drive'a kaydedildi.`); if (S.tab === 'review') go('review');
   }
   const rowOf = (f) => {
-    const bar = h('progress', { max: 1, value: f.progress || 0, hidden: true, 'aria-label': "Drive'a aktarım" }), err = h('div', { class: 'meta' });
-    const btns = h('div', { class: 'row', style: 'padding:0 12px 12px' }, h('button', { class: 'btn ok grow', onclick: () => run([f]) }, f.status === 'transferring' ? 'Aktarımı sürdür' : 'Onayla'), f.status === 'pending' ? h('button', { class: 'btn bad grow', onclick: () => rejectDialog(f) }, 'Geri çevir') : null);
-    const el = h('div', { style: 'border-top:1px solid var(--line)' }, fileRow(f, () => fileDialog(f, () => go('review')), f.status === 'transferring'), h('div', { style: 'padding:0 12px' }, bar, err), btns);
-    rows.set(f.id, { el, bar, btns, err }); return el;
+    const err = h('div', { class: 'meta' });
+    const btns = h('div', { class: 'row', style: 'padding:0 12px 12px' }, h('button', { class: 'btn ok grow', onclick: () => run([f]) }, f.status === 'transferring' ? 'Onayı sürdür' : 'Onayla'), f.status === 'pending' ? h('button', { class: 'btn bad grow', onclick: () => rejectDialog(f) }, 'Geri çevir') : null);
+    const el = h('div', { style: 'border-top:1px solid var(--line)' }, fileRow(f, () => fileDialog(f, () => go('review')), f.status === 'transferring'), h('div', { style: 'padding:0 12px' }, err), btns);
+    rows.set(f.id, { el, btns, err }); return el;
   };
   const late = files.filter((f) => f.expires && f.expires - Date.now() < 7 * 86400e3).length;
   return [h('h1', {}, files.length ? `${files.length} dosya onay bekliyor` : 'Onay bekleyen dosya yok'),
-    o.google ? null : h('div', { class: 'note bad' }, h('p', {}, 'Google Drive bağlı değil. Bağlanana kadar onay verilemez.'), h('button', { class: 'btn', onclick: () => go('manage', 'settings') }, 'Bağlantı ayarına git')),
+    o.google ? null : h('div', { class: 'note bad' }, h('p', {}, 'Google Drive bağlı değil. Bağlanana kadar dosya yüklenemez ve onaylanamaz.'), h('button', { class: 'btn', onclick: () => go('manage', 'settings') }, 'Bağlantı ayarına git')),
     o.summary.items.length ? h('div', { class: 'note' }, h('h2', {}, `Günlük özet: ${o.summary.items.length} dosya silindi`), h('ul', {}, ...o.summary.items.slice(0, 8).map((i) => h('li', {}, `${i.user} sildi: ${i.detail} (${i.unit}, ${when(i.at)})`))),
       o.summary.items.length > 8 ? h('p', { class: 'soft' }, `ve ${o.summary.items.length - 8} dosya daha`) : null,
       h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => { await call('/admin/summary/ack', { body: { until: o.summary.until } }); go('review'); } }, 'Gördüm'), h('button', { class: 'btn', onclick: () => go('manage', 'trash') }, 'Çöp kutusunu aç'))) : null,
     late ? h('p', { class: 'soft' }, `${late} dosyanın süresi 7 gün içinde doluyor.`) : null,
-    files.length > 1 ? all : null, files.length ? h('p', { class: 'soft' }, "Aktarım sürerken bu sayfa açık kalsın. Kapanırsa sonra kaldığı yerden sürdürürsünüz.") : h('p', { class: 'soft' }, 'Yeni yüklenen dosyalar burada görünür.'),
+    files.length > 1 ? all : null, files.length ? null : h('p', { class: 'soft' }, 'Yeni yüklenen dosyalar burada görünür.'),
     files.length ? h('div', { class: 'list' }, ...files.map(rowOf)) : null];
 }
 function rejectDialog(f) {
@@ -259,7 +259,7 @@ async function settingsPage() {
   return [h('div', { class: o.google ? 'note' : 'note bad', style: o.google ? 'background:var(--teal-soft)' : '' }, h('h2', {}, o.google ? 'Google Drive bağlı' : 'Google Drive bağlı değil'), o.google ? h('p', {}, o.google) : null,
     h('p', { class: 'soft' }, "Uygulama Drive'da kendi Emanet klasörünü açar ve yalnızca kendi yüklediği dosyaları görür. Drive'daki diğer dosyalara erişemez."),
     h('button', { class: 'btn', onclick: async () => { try { location.href = (await call('/admin/google/start', { body: {} })).url; } catch (e) { toast(e.message); } } }, o.google ? 'Yeniden bağla' : "Google Drive'ı bağla")),
-  h('div', { class: 'stack' }, h('h2', {}, 'Bekleme alanı'), h('progress', { max: o.limit, value: o.used, 'aria-label': 'Bekleme alanı doluluğu' }), h('p', { class: 'soft' }, `${size(o.used)} dolu, sınır ${size(o.limit)}. Dosyalar onaylanınca yer açılır.`))];
+  h('div', { class: 'stack' }, h('h2', {}, 'Bekleme alanı'), h('progress', { max: o.limit, value: o.used, 'aria-label': 'Bekleme alanı doluluğu' }), h('p', { class: 'soft' }, `${size(o.used)} dolu, sınır ${size(o.limit)}. Bekleyen dosyalar Drive'daki Onay Bekleyen klasöründe durur; onaylanınca yer açılır.`))];
 }
 addEventListener('beforeunload', (e) => { if (uploader.busy() || approving) e.preventDefault(); });
 start();

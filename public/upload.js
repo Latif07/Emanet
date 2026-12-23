@@ -56,16 +56,15 @@ export class Uploader {
       const pick = await this.#duplicate(i, e.duplicate); if (pick === 'skip') { i.state = 'skipped'; return; }
       up = await this.#again(i, () => call('/files', { body: { ...body, duplicate: pick } }));
     }
-    const count = Math.ceil(file.size / PART), have = new Set(up.have); let sent = have.size;
-    i.progress = sent / count; this.#draw();
-    const todo = Array.from({ length: count }, (_, k) => k + 1).filter((n) => !have.has(n));
-    const worker = async () => {
-      for (let n; (n = todo.shift());) {
-        await this.#again(i, () => call(`/files/${up.id}/parts/${n}`, { method: 'PUT', raw: true, body: file.slice((n - 1) * PART, n * PART) }));
-        i.progress = ++sent / count; this.#draw();
-      }
-    };
-    await Promise.all([worker(), worker()]);
+    let offset = up.offset;
+    i.progress = offset / file.size; this.#draw();
+    // Drive parçaları sırayla alır; sunucu her seferinde sıradaki baytı söyler.
+    for (let stuck = 0; offset < file.size;) {
+      const r = await this.#again(i, () => call(`/files/${up.id}/parts/${offset}`, { method: 'PUT', raw: true, body: file.slice(offset, offset + PART) }));
+      stuck = r.offset > offset ? 0 : stuck + 1;
+      if (stuck > 6) throw new Error('Yükleme ilerlemiyor. Tekrar deneyin.');
+      offset = r.offset; i.progress = offset / file.size; this.#draw();
+    }
     const t = await makeThumb(file); if (t) await call(`/files/${up.id}/thumb`, { method: 'PUT', raw: true, body: t }).catch(() => {});
     await this.#again(i, () => call(`/files/${up.id}/complete`, { body: {} }));
     i.progress = 1; i.state = 'done';

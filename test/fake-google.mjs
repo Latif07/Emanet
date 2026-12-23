@@ -20,8 +20,13 @@ export const server = http.createServer((q, s) => {
     }
     if (u.pathname === '/drive/v3/files') { const id = 'f' + ++n; g.files.set(id, { ...js(), id }); return send(200, { id }); }
     m = /^\/drive\/v3\/files\/(\w+)$/.exec(u.pathname); const f = m && g.files.get(m[1]); if (!f) return send(404, {});
-    if (q.method === 'PATCH') { Object.assign(f, js()); return send(200, { id: f.id }); }
+    if (q.method === 'DELETE') { g.files.delete(f.id); s.writeHead(204); return s.end(); }
+    if (q.method === 'PATCH') {
+      const drop = (u.searchParams.get('removeParents') || '').split(','), add = u.searchParams.get('addParents');
+      Object.assign(f, js()); if (f.parents) f.parents = f.parents.filter((p) => !drop.includes(p)); if (add) (f.parents ||= []).push(add);
+      return send(200, { id: f.id });
+    }
     if (u.searchParams.get('alt')) { const r = /bytes=(\d+)-(\d+)/.exec(q.headers.range || ''); s.writeHead(r ? 206 : 200); return s.end(r ? f.data.subarray(+r[1], +r[2] + 1) : f.data); }
-    send(200, { id: f.id, trashed: !!f.trashed });
+    send(200, { id: f.id, trashed: !!f.trashed, parents: f.parents });
   });
 });

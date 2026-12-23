@@ -3,7 +3,7 @@ import { fail, seal, unseal } from './util.js';
 // Yalnızca drive.file: uygulama sadece kendi oluşturduğu dosya ve klasörleri görür.
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER = 'application/vnd.google-apps.folder';
-export const DRIVE_CHUNK = 16 * 1024 * 1024; // 256 KiB katı olmalı
+export const PENDING_FOLDER = 'Onay Bekleyen';
 
 const bases = (env) => ({
   auth: env.GOOGLE_AUTH_BASE || 'https://accounts.google.com',
@@ -61,7 +61,7 @@ async function accessToken(env) {
     if (c.exp > Date.now()) return c.t;
   }
   const sealed = await getSetting(env, 'google_refresh');
-  if (!sealed) fail(409, 'Google Drive henüz bağlı değil. Önce Yönetim sayfasından bağlayın.', { code: 'google' });
+  if (!sealed) fail(409, 'Google Drive henüz bağlı değil. Yönetici, Yönetim sayfasından bağlamalı.', { code: 'google' });
   const t = await tokenCall(env, { grant_type: 'refresh_token', refresh_token: await unseal(env.APP_SECRET, sealed) });
   await setSetting(env, 'google_access', await seal(env.APP_SECRET, JSON.stringify({ t: t.access_token, exp: Date.now() + (t.expires_in - 120) * 1000 })));
   return t.access_token;
@@ -96,16 +96,14 @@ async function folder(env, key, name, parent) {
   return id;
 }
 
-/** Emanet / yıl / birim klasörünü hazırlar, parçalı yükleme oturumu açar. */
-export async function openSession(env, file, unitName, description) {
-  const year = file.event_date.slice(0, 4);
+/** Onay Bekleyen klasöründe parçalı yükleme oturumu açar. */
+export async function openUpload(env, file, description) {
   const root = await folder(env, 'root', 'Emanet');
-  const y = await folder(env, year, year, root);
-  const u = await folder(env, `${year}:${file.unit_id}`, unitName, y);
+  const pending = await folder(env, 'pending', PENDING_FOLDER, root);
   const r = await api(env, '/upload/drive/v3/files?uploadType=resumable&fields=id', {
     method: 'POST',
     headers: { 'content-type': 'application/json; charset=UTF-8', 'x-upload-content-type': file.mime, 'x-upload-content-length': String(file.size) },
-    body: JSON.stringify({ name: file.name, parents: [u], description, appProperties: { emanetId: file.id } }),
+    body: JSON.stringify({ name: file.name, parents: [pending], description, appProperties: { emanetId: file.id } }),
   });
   if (!r.ok) await driveError(r);
   return r.headers.get('location') || fail(502, 'Google yükleme adresi vermedi.');
@@ -122,26 +120,50 @@ async function readProgress(r) {
   return null;
 }
 
-/** R2'den Drive'a tek parça taşır. Veri belleğe alınmadan akar. */
-export async function pushChunk(env, file) {
-  const length = Math.min(DRIVE_CHUNK, file.size - file.drive_offset);
-  if (length > 0) {
-    const obj = await env.BUCKET.get('files/' + file.id, { range: { offset: file.drive_offset, length } });
-    if (!obj) fail(410, 'Bekleyen dosya bulunamadı.');
-    const { readable, writable } = new FixedLengthStream(length);
-    const pump = obj.body.pipeTo(writable).catch(() => {});
-    const r = await fetch(file.drive_session, {
-      method: 'PUT', body: readable,
-      headers: { 'content-range': `bytes ${file.drive_offset}-${file.drive_offset + length - 1}/${file.size}` },
-    }).catch(() => null);
-    await pump;
-    const p = r && await readProgress(r);
-    if (p) return p;
-    await r?.body?.cancel().catch(() => {});
-  }
-  // Sonuç belirsiz: Drive'a nerede kaldığını sor.
-  const r = await fetch(file.drive_session, { method: 'PUT', headers: { 'content-range': `bytes */${file.size}`, 'content-length': '0' } });
+/** Drive'a nerede kalındığını sorar. */
+export async function queryUpload(session, size) {
+  const r = await fetch(session, { method: 'PUT', headers: { 'content-range': `bytes */${size}`, 'content-length': '0' } });
   return (await readProgress(r)) || driveError(r);
+}
+
+/** Telefondan gelen parçayı belleğe almadan Drive'a aktarır. */
+export async function sendChunk(session, size, offset, length, body) {
+  const { readable, writable } = new FixedLengthStream(length);
+  const pump = body.pipeTo(writable).catch(() => {});
+  const r = await fetch(session, {
+    method: 'PUT', body: readable,
+    headers: { 'content-range': `bytes ${offset}-${offset + length - 1}/${size}` },
+  }).catch(() => null);
+  await pump;
+  const p = r && await readProgress(r);
+  if (p) return p;
+  await r?.body?.cancel().catch(() => {});
+  return queryUpload(session, size); // sonuç belirsiz
+}
+
+/** Bekleyen dosyayı Emanet / yıl / birim klasörüne taşır. */
+export async function moveToUnit(env, file, unitName, description) {
+  const year = file.event_date.slice(0, 4);
+  const root = await folder(env, 'root', 'Emanet');
+  const y = await folder(env, year, year, root);
+  const u = await folder(env, `${year}:${file.unit_id}`, unitName, y);
+  const cur = await api(env, `/drive/v3/files/${file.drive_id}?fields=parents,trashed`);
+  if (cur.status === 404) fail(410, "Bekleyen dosya Drive'da bulunamadı. Doğrudan Drive'dan silinmiş olabilir.");
+  if (!cur.ok) await driveError(cur);
+  const { parents = [], trashed } = await cur.json();
+  if (trashed) fail(410, "Bekleyen dosya Drive çöp kutusunda. Drive'dan geri alıp tekrar deneyin.");
+  const q = new URLSearchParams({ fields: 'id' });
+  if (!parents.includes(u)) { q.set('addParents', u); if (parents.length) q.set('removeParents', parents.join(',')); }
+  const r = await api(env, `/drive/v3/files/${file.drive_id}?${q}`, {
+    method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ description }),
+  });
+  if (!r.ok) await driveError(r);
+}
+
+/** Kalıcı siler. Zaten yoksa sorun değil. */
+export async function remove(env, driveId) {
+  const r = await api(env, `/drive/v3/files/${driveId}`, { method: 'DELETE' });
+  if (!r.ok && r.status !== 404) await driveError(r);
 }
 
 export async function setTrashed(env, driveId, trashed) {

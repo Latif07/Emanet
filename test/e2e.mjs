@@ -27,13 +27,15 @@ class Client {
   async ok(path, o) { const r = await this.j(path, o); assert.equal(r.s, 200, `${path}: ${JSON.stringify(r)}`); return r; }
   login(u, p) { return this.j('/login', { body: { username: u, key: key(u, p) } }); }
   async init(buf, name, extra = {}) { return this.j('/files', { body: { name, size: buf.length, mime: 'image/jpeg', hash: createHash('sha256').update(buf).digest('hex'), ...extra } }); }
+  part(id, buf, at) { return this.ok(`/files/${id}/parts/${at}`, { method: 'PUT', raw: true, body: buf.subarray(at, at + PART) }); }
   async upload(buf, name, extra) {
     const u = await this.init(buf, name, extra); assert.equal(u.s, 200, JSON.stringify(u));
-    for (let n = 1; (n - 1) * PART < buf.length; n++) if (!u.have.includes(n)) await this.ok(`/files/${u.id}/parts/${n}`, { method: 'PUT', raw: true, body: buf.subarray((n - 1) * PART, n * PART) });
+    for (let at = u.offset, i = 0; at < buf.length; i++) { assert.ok(i < 100, 'ilerlemiyor'); at = (await this.part(u.id, buf, at)).offset; }
     await this.ok(`/files/${u.id}/complete`, { body: {} }); return u.id;
   }
 }
-const approve = async (c, id) => { for (let i = 0, miss = 0; i < 200; i++) { const r = await c.j(`/admin/files/${id}/approve`, { body: {} }); if (r.done) return i; if (r.s !== 200 && ++miss > 3) assert.fail(JSON.stringify(r)); } assert.fail('bitmedi'); };
+const approve = async (c, id) => { const r = await c.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.done, true, JSON.stringify(r)); };
+const where = (f) => { const names = []; for (let p = f.parents?.[0]; p; p = g.files.get(p).parents?.[0]) names.unshift(g.files.get(p).name); return names.join('/'); };
 let n = 0; const t = async (name, fn) => { const a = Date.now(); await fn(); n++; console.log(`✓ ${name} (${Date.now() - a} ms)`); };
 const admin = new Client(), ali = new Client(), veli = new Client(), anon = new Client();
 const drv = (name) => [...g.files.values()].filter((f) => f.name === name);
@@ -57,8 +59,8 @@ try {
     assert.equal((await anon.j('/files')).s, 401); assert.equal((await ali.j('/admin/users')).s, 403);
     assert.equal((await ali.j('/files', { body: {}, headers: { 'x-emanet': '' } })).s, 403);
   });
-  await t('Drive bağlı değilken onay açık hata verir', async () => {
-    a1 = await ali.upload(randomBytes(12000), 'a1.jpg', { note: 'Açılış' }); const r = await admin.j(`/admin/files/${a1}/approve`, { body: {} }); assert.equal(r.s, 409); assert.equal(r.code, 'google');
+  await t('Drive bağlı değilken yükleme açık hata verir', async () => {
+    const r = await ali.init(randomBytes(100), 'erken.jpg'); assert.equal(r.s, 409); assert.equal(r.code, 'google');
   });
   await t('Google bağlama; sahte state reddedilir', async () => {
     const { url } = await admin.ok('/admin/google/start', { body: {} }); const u = new URL(url);
@@ -67,10 +69,17 @@ try {
     assert.ok((await admin.req('/google/callback?code=c&state=' + u.searchParams.get('state'))).headers.get('location').endsWith('google=ok'));
     assert.equal((await admin.ok('/admin/overview')).google, 'cami@example.org');
   });
-  await t('onay: Emanet / yıl / birim klasörüne gider', async () => {
-    await approve(admin, a1); const f = drv('a1.jpg')[0], u = g.files.get(f.parents[0]), y = g.files.get(u.parents[0]), r = g.files.get(y.parents[0]);
-    assert.deepEqual([r.name, y.name, u.name], ['Emanet', String(new Date().getFullYear()), unit[0].name]);
-    assert.match(f.description, /Yükleyen: ali/);
+  await t('yükleme Onay Bekleyen klasörüne gider; onay birim klasörüne taşır', async () => {
+    a1 = await ali.upload(randomBytes(12000), 'a1.jpg', { note: 'Açılış' }); assert.equal(where(drv('a1.jpg')[0]), 'Emanet/Onay Bekleyen');
+    assert.equal((await ali.req(`/files/${a1}/content`)).status, 200);
+    await approve(admin, a1); assert.equal(drv('a1.jpg').length, 1); assert.equal(where(drv('a1.jpg')[0]), `Emanet/${new Date().getFullYear()}/${unit[0].name}`);
+    assert.match(drv('a1.jpg')[0].description, /Yükleyen: ali[\s\S]*Onaylayan: Latif/);
+    await approve(admin, a1); // ikinci onay zararsız
+  });
+  await t('küçük önizleme veritabanında saklanır', async () => {
+    const b = randomBytes(6000), th = randomBytes(1500), u = await ali.init(b, 'onizleme.jpg'); await ali.part(u.id, b, 0);
+    await ali.ok(`/files/${u.id}/thumb`, { method: 'PUT', raw: true, body: th }); await ali.ok(`/files/${u.id}/complete`, { body: {} });
+    assert.ok(Buffer.from(await (await ali.req(`/files/${u.id}/thumb`)).arrayBuffer()).equals(th));
   });
   await t('başka birim dosyayı göremez, açamaz, silemez', async () => {
     assert.equal((await veli.ok('/files')).files.length, 0);
@@ -84,19 +93,21 @@ try {
     await approve(admin, await ali.upload(b, 'uc.jpg', { duplicate: 'replace' })); assert.ok(drv('iki.jpg')[0].trashed); assert.ok(!drv('ilk.jpg')[0].trashed);
     assert.equal((await veli.init(b, 'hac.jpg')).s, 200);
   });
-  await t('yarım kalan yükleme kaldığı parçadan sürer; eksikken bitmez', async () => {
-    const b = randomBytes(PART * 2 + 777), u = await ali.init(b, 'yarim.mp4'); await ali.ok(`/files/${u.id}/parts/1`, { method: 'PUT', raw: true, body: b.subarray(0, PART) });
-    assert.equal((await ali.j(`/files/${u.id}/complete`, { body: {} })).s, 409); assert.equal((await ali.j(`/files/${u.id}/parts/2`, { method: 'PUT', raw: true, body: b.subarray(0, 100) })).s, 400);
-    const v = await ali.init(b, 'yarim.mp4'); assert.equal(v.id, u.id); assert.deepEqual(v.have, [1]);
+  await t('yarım kalan yükleme kaldığı bayttan sürer; eksikken bitmez', async () => {
+    const b = randomBytes(PART * 2 + 777), u = await ali.init(b, 'yarim.mp4'); assert.equal((await ali.part(u.id, b, 0)).offset, PART);
+    assert.equal((await ali.j(`/files/${u.id}/complete`, { body: {} })).s, 409);
+    assert.equal((await ali.j(`/files/${u.id}/parts/${PART}`, { method: 'PUT', raw: true, body: b.subarray(0, 100) })).s, 400);
+    assert.equal((await ali.part(u.id, b, 0)).offset, PART); // yanlış yerden gelen parça yazılmaz
+    const v = await ali.init(b, 'yarim.mp4'); assert.equal(v.id, u.id); assert.equal(v.offset, PART);
     const id = await ali.upload(b, 'yarim.mp4'); const back = Buffer.from(await (await ali.req(`/files/${id}/content`)).arrayBuffer()); assert.ok(back.equals(b));
     const part = await ali.req(`/files/${id}/content`, { headers: { range: 'bytes=5242870-5242899' } }); assert.equal(part.status, 206); assert.ok(Buffer.from(await part.arrayBuffer()).equals(b.subarray(5242870, 5242900)));
   });
   await t(`${BIG} MB video: Drive'a parçalı aktarım, kopma ve oturum kaybı`, async () => {
-    const b = randomBytes(BIG << 20); const id = await ali.upload(b, 'buyuk.mp4', { mime: 'video/mp4' });
-    await admin.ok(`/admin/files/${id}/approve`, { body: {} }); await admin.ok(`/admin/files/${id}/approve`, { body: {} });
-    g.loseNext = true; await admin.ok(`/admin/files/${id}/approve`, { body: {} }); await admin.ok(`/admin/files/${id}/approve`, { body: {} });
-    g.dropNext = 1; const steps = await approve(admin, id); const f = drv('buyuk.mp4'); assert.equal(f.length, 1); assert.equal(f[0].sha, createHash('sha256').update(b).digest('hex'));
-    console.log(`  ${steps} istek, en büyük parça ${g.maxChunk >> 20} MB, özet birebir aynı`);
+    const b = randomBytes(BIG << 20), u = await ali.init(b, 'buyuk.mp4', { mime: 'video/mp4' }); await ali.part(u.id, b, 0);
+    g.loseNext = true; assert.equal((await ali.part(u.id, b, PART)).offset, 0); // oturum öldü: baştan
+    g.dropNext = 1; const id = await ali.upload(b, 'buyuk.mp4', { mime: 'video/mp4' }); assert.equal(id, u.id);
+    await approve(admin, id); const f = drv('buyuk.mp4'); assert.equal(f.length, 1); assert.equal(f[0].sha, createHash('sha256').update(b).digest('hex'));
+    console.log(`  en büyük parça ${g.maxChunk >> 20} MB, özet birebir aynı`);
   });
   await t('silme Drive çöpüne taşır, geri alma çalışır, günlük özet akşam çıkar', async () => {
     await ali.ok(`/files/${a1}`, { method: 'DELETE' }); assert.ok(drv('a1.jpg')[0].trashed);
@@ -104,19 +115,24 @@ try {
     await admin.ok('/admin/summary/ack', { body: { until: s.until } }); assert.equal((await admin.ok('/admin/overview')).summary.items.length, 0);
     await admin.ok(`/admin/files/${a1}/restore`, { body: {} }); assert.ok(!drv('a1.jpg')[0].trashed);
   });
-  await t('geri çevirme sebebi görünür', async () => {
-    const id = await ali.upload(randomBytes(5000), 'bulanik.jpg'); await admin.ok(`/admin/files/${id}/reject`, { body: { reason: 'Bulanık' } });
-    assert.equal((await ali.ok('/files')).files.find((f) => f.id === id).reason, 'Bulanık'); assert.equal((await ali.req(`/files/${id}/content`)).status, 404);
+  await t('silinen bekleyen dosya geri alınınca yine onay bekler', async () => {
+    const id = await ali.upload(randomBytes(3000), 'geri.jpg'); await ali.ok(`/files/${id}`, { method: 'DELETE' }); assert.ok(drv('geri.jpg')[0].trashed);
+    await admin.ok(`/admin/files/${id}/restore`, { body: {} }); assert.equal((await ali.ok('/files')).files.find((f) => f.id === id).status, 'pending'); await approve(admin, id);
   });
-  await t('30 günü dolan bekleyen silinir, yenisi kalır', async () => {
+  await t('geri çevirme sebebi görünür; dosya Drive\'dan silinir', async () => {
+    const id = await ali.upload(randomBytes(5000), 'bulanik.jpg'); await admin.ok(`/admin/files/${id}/reject`, { body: { reason: 'Bulanık' } });
+    assert.equal((await ali.ok('/files')).files.find((f) => f.id === id).reason, 'Bulanık'); assert.equal((await ali.req(`/files/${id}/content`)).status, 404); assert.equal(drv('bulanik.jpg').length, 0);
+  });
+  await t('30 günü dolan bekleyen Drive\'dan silinir, yenisi kalır', async () => {
     const o = await ali.upload(randomBytes(5000), 'eski.jpg'), y = await ali.upload(randomBytes(5000), 'yeni.jpg'); sql(`UPDATE files SET created_at=created_at-31*86400000 WHERE id='${o}'`);
-    await fetch(B + '/cdn-cgi/handler/scheduled'); assert.equal((await ali.req(`/files/${o}/content`)).status, 404); assert.equal((await ali.req(`/files/${y}/content`)).status, 200);
+    await fetch(B + '/cdn-cgi/handler/scheduled'); assert.equal((await ali.req(`/files/${o}/content`)).status, 404); assert.equal(drv('eski.jpg').length, 0); assert.equal((await ali.req(`/files/${y}/content`)).status, 200);
   });
   await t('zararlı HTML/SVG tarayıcıda açılmaz, indirilir', async () => {
     for (const mime of ['text/html', 'image/svg+xml']) { const id = await ali.upload(randomBytes(300), 'x.html', { mime }); const r = await ali.req(`/files/${id}/content`); assert.equal(r.headers.get('content-type'), 'application/octet-stream'); assert.match(r.headers.get('content-disposition'), /^attachment/); await r.arrayBuffer(); }
   });
   await t('iptal edilen Google izni anlaşılır hata verir', async () => {
-    const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); g.revoke = false; await approve(admin, id);
+    const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); g.revoke = false;
+    assert.equal((await ali.ok('/files')).files.find((f) => f.id === id).status, 'pending'); await approve(admin, id);
   });
   await t('kapatılan hesap hemen düşer; hatalı girişler kilitlenir', async () => {
     const us = (await admin.ok('/admin/users')).users; await admin.ok(`/admin/users/${us.find((u) => u.username === 'veli').id}/active`, { body: { active: false } }); assert.equal((await veli.j('/files')).s, 401); assert.equal((await veli.login('veli', 'yenisifre')).s, 401);

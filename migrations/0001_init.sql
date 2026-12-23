@@ -7,18 +7,19 @@ CREATE TABLE users (
 CREATE TABLE sessions (token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id), expires INTEGER NOT NULL);
 CREATE TABLE login_fails (key TEXT NOT NULL, at INTEGER NOT NULL);
 CREATE INDEX login_fails_key ON login_fails(key, at);
+-- held: 1 = onaylanmamış, Onay Bekleyen klasöründe yer tutuyor
 -- status: uploading | pending | transferring | approved | rejected | deleted | expired
 CREATE TABLE files (
   id TEXT PRIMARY KEY, unit_id INTEGER NOT NULL REFERENCES units(id), user_id INTEGER NOT NULL REFERENCES users(id),
   name TEXT NOT NULL, mime TEXT NOT NULL, size INTEGER NOT NULL, hash TEXT NOT NULL,
   note TEXT NOT NULL DEFAULT '', event_date TEXT NOT NULL, status TEXT NOT NULL,
-  upload_id TEXT, in_r2 INTEGER NOT NULL DEFAULT 1, has_thumb INTEGER NOT NULL DEFAULT 0,
+  held INTEGER NOT NULL DEFAULT 1, has_thumb INTEGER NOT NULL DEFAULT 0,
   drive_id TEXT, drive_session TEXT, drive_offset INTEGER NOT NULL DEFAULT 0,
   replaces_id TEXT, reject_reason TEXT, created_at INTEGER NOT NULL,
   decided_at INTEGER, decided_by INTEGER, deleted_at INTEGER, deleted_by INTEGER);
 CREATE INDEX files_list ON files(status, unit_id, created_at);
 CREATE INDEX files_hash ON files(unit_id, hash);
-CREATE TABLE parts (file_id TEXT NOT NULL, n INTEGER NOT NULL, etag TEXT NOT NULL, PRIMARY KEY (file_id, n));
+CREATE TABLE thumbs (file_id TEXT PRIMARY KEY, data BLOB NOT NULL);
 CREATE TABLE log (id INTEGER PRIMARY KEY, at INTEGER NOT NULL, user_id INTEGER, user_name TEXT NOT NULL,
   action TEXT NOT NULL, file_id TEXT, unit_id INTEGER, detail TEXT NOT NULL DEFAULT '');
 CREATE INDEX log_at ON log(at);

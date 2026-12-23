@@ -6,14 +6,14 @@ Birim kullanıcısı yalnız kendi birimini görür. Yönetici hepsini görür, 
 ## Geliştirirken alınan kararlar (değiştirilebilir)
 | Konu | Karar | Neden |
 |---|---|---|
-| Altyapı | Cloudflare Workers, D1, R2 | Kullanıcıya Google hesabı gerekmez |
+| Altyapı | Cloudflare Workers, D1; dosyalar Drive'da | Kullanıcıya Google hesabı gerekmez; ödeme bilgisi istemez (R2 istiyordu) |
 | Google izni | Yalnız `drive.file` | Hassas olmayan izin; uygulama Drive'daki diğer dosyaları göremez |
 | Fotoğraf | Aslı değiştirilmez | "Ayarlarını bozmayalım" isteği |
 | Silme yetkisi | Kişi kendi yüklediğini, yönetici hepsini | Kimse başkasının dosyasını silemesin |
 | Aynı dosya kontrolü | Aynı birim içinde | Başka birimin dosyası sızmasın |
 | Yıl | Faaliyet tarihine göre | Ocakta yüklenen aralık fotoğrafı doğru yıla gitsin |
 | En büyük dosya | 1 GB | `wrangler.jsonc` içinden değişir |
-| Bekleme alanı | 9 GB'ta durur | R2'nin 10 GB ücretsiz sınırı aşılmasın |
+| Bekleme alanı | Drive `Onay Bekleyen`, 9 GB'ta durur | Caminin Drive kotası dolmasın. Cami hesabına girebilen herkes bekleyenleri görür |
 
 ## Toplantıda eklenenler (yapıldı)
 Toplu onay, sebep yazarak geri çevirme, bekleme alanı göstergesi, süresi dolacak dosya uyarısı, arama, çöpten geri alma, ana ekrana eklenebilir simge, koyu tema.
