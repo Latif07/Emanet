@@ -1,5 +1,12 @@
 # Emanet
 
+## Bu proje ne?
+
+**Cami birimlerinin rapor, fotoğraf ve videolarını yönetici onayıyla caminin Google Drive hesabında arşivler.**
+
+- **Kimin için:** Cami birimleri ve yöneticisi
+- **Durum:** Geliştiriliyor. Sıradaki adım bir birimle iki haftalık deneme.
+
 Birimlerin rapor, fotoğraf ve videolarını yönetici onayıyla caminin Google Drive hesabında arşivleyen telefon öncelikli web uygulaması.
 
 - Kurulum: [docs/KURULUM.md](docs/KURULUM.md)
