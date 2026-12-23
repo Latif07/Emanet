@@ -202,7 +202,7 @@ try {
     assert.ok(drv('sahipsiz.jpg')[0].trashed); assert.ok(!g.sessions.has(y.url.split('/').pop())); assert.equal((await ali.j(`/files/${x.id}/complete`, { body: {} })).s, 409);
   });
   await t('zararlı HTML/SVG tarayıcıda açılmaz, indirilir', async () => {
-    for (const mime of ['text/html', 'image/svg+xml']) { const id = await ali.upload(randomBytes(300), 'x.html', { mime }); const r = await ali.req(`/files/${id}/content`); assert.equal(r.headers.get('content-type'), 'application/octet-stream'); assert.match(r.headers.get('content-disposition'), /^attachment/); await r.arrayBuffer(); }
+    for (const mime of ['text/html', 'image/svg+xml', 'video/x+xml', 'image/png+xml']) { const id = await ali.upload(randomBytes(300), 'x.html', { mime }); const r = await ali.req(`/files/${id}/content`); assert.equal(r.headers.get('content-type'), 'application/octet-stream'); assert.match(r.headers.get('content-disposition'), /^attachment/); await r.arrayBuffer(); }
   });
   await t('iptal edilen Google izni anlaşılır hata verir', async () => {
     const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); assert.equal((await ali.init(randomBytes(10), 'q.jpg')).code, 'google'); g.revoke = false; assert.equal(await statusOf(admin, id), 'pending'); await approve(admin, id);

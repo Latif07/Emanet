@@ -3,7 +3,8 @@ import * as drive from './drive.js';
 
 const DAY = 86400e3;
 const HIDDEN = "status NOT IN ('uploading','deleted','expired')";
-const INLINE = /^(image\/(jpeg|png|gif|webp|heic|heif|avif)|video\/|audio\/|application\/pdf$)/;
+// Exact types only: an XML flavoured type such as video/x+xml must never be rendered inline
+const INLINE = /^(image\/(jpeg|png|gif|webp|heic|heif|avif)|video\/[\w.-]+|audio\/[\w.-]+|application\/pdf)$/;
 
 const log = (env, user, action, { file, unit, detail = '' } = {}) =>
   env.DB.prepare('INSERT INTO log(at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?)')
@@ -474,7 +475,7 @@ async function cleanup(env) {
   // Small batch: the free plan limits subrequests and queries per run; the rest follows next hour.
   const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_waiting=1 AND
     (status IN ('rejected','expired') OR (status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?))
-    ORDER BY RANDOM() LIMIT 10`).bind(now - keepMs(env), now - 5 * DAY).all();
+    ORDER BY RANDOM() LIMIT 7`).bind(now - keepMs(env), now - 5 * DAY).all();
   for (const f of results) {
     if (['pending', 'deleted', 'uploading'].includes(f.status)) {
       const c = await env.DB.prepare("UPDATE files SET status='expired', has_thumb=0 WHERE id=? AND status=?").bind(f.id, f.status).run();
