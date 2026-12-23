@@ -1,12 +1,12 @@
 # Toplantılar (tutanaklar)
 
-Emanet'in ikinci bölümü. Alttaki sekmeler: **Dosyalar** (yükleme, arşiv, yönetim) ve **Toplantılar**. Hesaplar, birimler ve yönetim ortaktır.
+Ana sayfadaki **Tutanak yaz**, **Kararlar** ve **Arşiv** düğmeleri. Alt sekme yoktur; her ekrandan "Ana sayfa" düğmesiyle veya telefonun geri tuşuyla dönülür. Hesaplar, birimler ve yönetim dosya tarafıyla ortaktır.
 
 ## Kapsam
 - Açık her hesap tutanak yazar: tarih, birim, katılanlar, gündem, notlar, kararlar (metin, sorumlu, son tarih, açık/yapıldı).
 - Yazarken taslak telefonda saklanır.
 - Tutanak yönetici onaylayınca yayınlanır. Yönetici sebep yazarak geri çevirebilir; yazan düzeltip yeniden gönderir.
-- "Açık kararlar": onaylanmış tutanakların kararları, aramalı. "Yapılan" görünümü de var.
+- "Kararlar": onaylanmış tutanakların kararları, aramalı. "Açık" ve "Yapılan" süzgeçleri var; gecikenler vurgulanır.
 - PDF: tutanak ekranında "PDF / Yazdır"; telefonun yazdırma ekranından PDF olarak kaydedilir.
 
 ## Kim ne görür

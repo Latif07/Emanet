@@ -1,13 +1,14 @@
 import { Uploader } from './upload.js';
-import { call, deriveKey, h, size, when, day, toast, ask, kind } from './lib.js';
+import { call, deriveKey, h, size, when, day, toast, ask, kind, icon, row, question, picker } from './lib.js';
 import { meetingPages } from './meetings.js';
 
 const app = document.getElementById('app');
-const S = { me: null, units: [], today: '', tab: '', arg: null, over: null, manage: 'users' };
-const MEETING_TABS = ['decisions', 'minutes', 'minute', 'write'];
+const S = { me: null, units: [], today: '', over: null };
+const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write'];
+const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
-const uploader = new Uploader(() => S.tab === 'upload' && drawQueue());
+const uploader = new Uploader(() => { drawQueue(); drawUploadNote(); });
 
 /* ---------- giriş ---------- */
 const field = (label, attrs) => h('label', {}, label, h('input', attrs));
@@ -41,7 +42,40 @@ const passwordForm = (done) => form([field('Şu anki şifre', { name: 'old', typ
   toast('Şifreniz değişti.'); done();
 });
 
-const meetings = meetingPages({ S, go, modal, form, field });
+/* ---------- navigation ---------- */
+// Every screen is one entry of the browser history, so that the back button (and Android's) goes to the screen before.
+// d is how deep the entry lies; the home screen is 0. The write screen adds its step to the entry.
+let cur = { tab: 'home', arg: null, d: 0 }, main, pending = null, onView = null;
+const hashOf = (s) => s.tab === 'home' ? location.pathname : `#${s.tab}${s.arg ? '/' + s.arg : ''}`;
+function setView(patch, push) {
+  cur = { ...cur, ...patch, d: push ? cur.d + 1 : cur.d };
+  history[push ? 'pushState' : 'replaceState'](cur, '', hashOf(cur));
+}
+/** Opens a screen. Opening the screen that is already shown only refreshes it. */
+function go(tab, arg = null, { replace = false } = {}) {
+  const same = tab === cur.tab && arg === cur.arg, st = same ? cur : { tab, arg, d: replace ? cur.d : cur.d + 1 };
+  history[replace || same ? 'replaceState' : 'pushState'](st, '', hashOf(st));
+  cur = st; return render();
+}
+/** Returns to depth d in the history and shows the screen there instead of what was there. */
+function leaveTo(d, tab, arg = null) {
+  const delta = Math.max(0, d) - cur.d;
+  if (delta >= 0) return go(tab, arg, { replace: true });
+  const moving = pending; pending = { tab, arg };
+  if (!moving) history.go(delta); // a second tap must not go back twice
+}
+addEventListener('popstate', (e) => {
+  if (!S.me || S.me.mustChange) return;
+  const st = e.state || { tab: 'home', arg: null, d: 0 };
+  if (pending) { const p = pending; pending = null; cur = st; go(p.tab, p.arg, { replace: true }); return; }
+  // With a dialog open, "back" closes the dialog and stays on the screen.
+  const open = document.querySelectorAll('dialog[open]');
+  if (open.length) { for (const d of open) d.close(); history.pushState(cur, '', hashOf(cur)); return; }
+  const inside = onView && st.tab === 'write' && cur.tab === 'write' && st.arg === cur.arg;
+  cur = st;
+  if (inside) onView(); else render();
+});
+const meetings = meetingPages({ S, go, leaveTo, modal, form, field, view: () => cur, setView, watchView: (fn) => { onView = fn; } });
 
 /* ---------- iskelet ---------- */
 async function start() {
@@ -53,39 +87,44 @@ async function start() {
   S.me = r.user; S.units = r.units; S.today = r.today;
   if (S.me.mustChange) return gate('Yeni şifre belirleyin', 'İlk girişte size verilen şifreyi değiştirin.', passwordForm(start));
   const g = new URLSearchParams(location.search).get('google');
-  if (g) { history.replaceState(null, '', '/'); toast(g === 'ok' ? 'Google Drive bağlandı.' : g); }
-  go(g ? 'manage' : isAdmin() ? 'review' : 'upload', g ? 'settings' : undefined);
+  const home = { tab: 'home', arg: null, d: 0 };
+  if (g) {
+    cur = home; history.replaceState(cur, '', '/'); toast(g === 'ok' ? 'Google Drive bağlandı.' : g);
+    return go('settings');
+  }
+  // After a reload (or signing in again) the history entry still says where the user was.
+  const st = history.state;
+  cur = st && (SCREENS.includes(st.tab) || (isAdmin() && ADMIN_SCREENS.includes(st.tab))) ? st : home;
+  history.replaceState(cur, '', hashOf(cur));
+  return render();
 }
-const TABS = () => isAdmin() ? [['review', 'Onay'], ['files', 'Liste'], ['upload', 'Yükle'], ['report', 'Rapor'], ['manage', 'Yönetim']] : [['upload', 'Yükle'], ['files', 'Liste']];
-let main;
-async function go(tab, sub) {
-  S.tab = tab; S.arg = sub || null; if (tab === 'manage' && sub) S.manage = sub;
-  main = h('main', {}, h('p', { class: 'empty' }, 'Yükleniyor'));
+async function render() {
+  const { tab, arg } = cur;
+  onView = null; queueBox = null; uploadNote = null;
+  main = h('main', { class: tab === 'home' ? 'home' : '' }, h('p', { class: 'empty' }, 'Yükleniyor'));
   drawShell(); scrollTo(0, 0);
-  const mine = main;
+  const mine = main, alive = () => mine === main;
   try {
-    if (isAdmin()) { S.over = await call('/admin/overview'); drawShell(); }
-    const page = await { upload: uploadPage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage, ...meetings }[tab](S.arg);
-    if (mine === main) main.replaceChildren(...page.filter(Boolean));
+    if (isAdmin()) S.over = await call('/admin/overview');
+    if (!alive()) return;
+    const pages = { home: homePage, upload: uploadPage, archive: archivePage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage,
+      users: usersPage, units: unitsPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
+    const page = await pages[tab](arg, alive);
+    if (alive()) main.replaceChildren(...page.filter(Boolean));
   } catch (e) {
-    if (e.status === 401) return loginPage();
-    if (mine === main) main.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, e.message), h('button', { class: 'btn', onclick: () => go(tab, sub) }, 'Tekrar dene')));
+    if (e.status === 401) { S.me = null; return loginPage(); }
+    if (alive()) main.replaceChildren(h('div', { class: 'note bad' }, h('p', {}, e.message), h('button', { class: 'btn', onclick: () => render() }, 'Tekrar dene')));
   }
 }
+// The second way out of a screen, next to "Ana sayfa".
+const UP = { files: ['archive', 'Arşiv'], minutes: ['archive', 'Arşiv'], minute: ['minutes', 'Tutanaklar'],
+  report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'] };
 function drawShell() {
-  const meeting = MEETING_TABS.includes(S.tab);
-  // A minute being read or written belongs to the "Tutanaklar" sub tab
-  const current = S.tab === 'minute' || S.tab === 'write' ? 'minutes' : S.tab;
-  const item = (id, label, on, badge) => h('button', { onclick: () => go(id), ...(on ? { 'aria-current': 'page' } : {}) }, label, badge ? h('span', { class: 'badge' }, badge) : null);
-  const sub = meeting ? [['decisions', 'Açık kararlar'], ['minutes', 'Tutanaklar', S.over?.minutes]] : TABS().map(([id, t]) => [id, t, id === 'review' && S.over?.waiting]);
-  app.replaceChildren(
-    h('div', { class: 'head' },
-      h('header', { class: 'top' }, h('b', {}, 'Emanet'), h('span', {}, isAdmin() ? S.me.name : `${S.me.name}, ${S.me.unit}`), h('button', { onclick: accountDialog }, 'Hesap')),
-      h('div', { class: 'subnav', role: 'navigation', 'aria-label': meeting ? 'Toplantı bölümleri' : 'Dosya bölümleri' }, ...sub.map(([id, t, badge]) => item(id, t, current === id, badge)))),
-    main,
-    h('nav', { 'aria-label': 'Bölümler' },
-      item(isAdmin() ? 'review' : 'upload', 'Dosyalar', !meeting, meeting && S.over?.waiting),
-      item('decisions', 'Toplantılar', meeting, !meeting && S.over?.minutes)));
+  if (cur.tab === 'home') return app.replaceChildren(main);
+  const up = UP[cur.tab];
+  app.replaceChildren(h('header', { class: 'bar' },
+    h('button', { class: 'pill', onclick: () => leaveTo(0, 'home') }, icon('back'), 'Ana sayfa'),
+    up ? h('button', { class: 'pill quiet', onclick: () => go(up[0]) }, up[1]) : null), main);
 }
 function modal(...content) {
   const d = h('dialog', {}, h('div', { class: 'stack' }, ...content));
@@ -93,36 +132,89 @@ function modal(...content) {
   document.body.append(d); d.showModal(); return d;
 }
 function accountDialog() {
-  const d = modal(h('h2', {}, S.me.name), h('p', { class: 'soft' }, [S.me.title, S.me.unit, S.me.username].filter(Boolean).join(', ')), passwordForm(() => d.close()),
+  const d = modal(h('h2', {}, S.me.name), h('p', { class: 'soft' }, [S.me.title, S.me.unit, S.me.username].filter(Boolean).join(', ')), h('h3', {}, 'Şifre değiştir'), passwordForm(() => d.close()),
     h('button', { class: 'btn', onclick: async () => {
       if (uploader.busy() && !await ask('Yükleme sürüyor. Çıkarsanız yarım kalır.', 'Çıkış yap')) return;
-      await call('/logout', { body: {} }); location.reload();
+      await call('/logout', { body: {} }); history.replaceState(null, '', '/'); location.reload();
     } }, 'Çıkış yap'), h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'));
+}
+
+/* ---------- ana sayfa ---------- */
+let uploadNote;
+function drawUploadNote() {
+  if (!uploadNote) return;
+  const left = uploader.items.filter((i) => !['done', 'skipped', 'error'].includes(i.state)).length, failed = uploader.items.filter((i) => i.state === 'error').length;
+  uploadNote.hidden = !left && !failed;
+  uploadNote.replaceChildren(...(uploadNote.hidden ? [] : [row(failed && !left ? 'warn' : 'upload', left ? `${left} dosya yükleniyor` : `${failed} dosya gönderilemedi`, () => go('upload'), { sub: left ? 'Bitene kadar uygulama açık kalsın' : 'Açıp tekrar deneyin', cls: 'info' })]));
+}
+const tile = (cls, iconName, title, sub, tab) => h('button', { class: `tile ${cls}`, onclick: () => go(tab) }, icon(iconName), h('span', {}, h('b', {}, title), h('small', {}, sub)));
+async function homePage() {
+  // The counts are extra: the screen works without them.
+  const n = await call('/home').catch((e) => { if (e.status === 401) throw e; return null; });
+  const o = isAdmin() ? S.over : null, jobs = o ? o.waiting + o.minutes : 0;
+  let draft = false; try { draft = !!localStorage.getItem(`emanet.minute.${S.me.id}.new`); } catch { /* storage blocked */ }
+  uploadNote = h('div', {}); drawUploadNote();
+  return [
+    h('div', { class: 'hd' }, h('div', { class: 'grow' }, h('h1', {}, 'Merhaba,', h('br', {}), S.me.name), isAdmin() ? null : h('p', { class: 'soft' }, `${S.me.unit} birimi`)),
+      h('button', { class: 'acct', onclick: accountDialog }, icon('user'), 'Hesap')),
+    uploadNote,
+    jobs ? h('section', { class: 'alert' }, h('div', { class: 'alert-h' }, h('span', { class: 'dot' }, jobs), h('div', {}, h('b', {}, 'iş onayınızı bekliyor'),
+      h('span', { class: 'soft' }, [o.waiting && `${o.waiting} dosya`, o.minutes && `${o.minutes} tutanak`].filter(Boolean).join(' ve ')))),
+    h('button', { class: 'btn dark wide', onclick: () => go('review') }, 'Onaylamaya başla', icon('next'))) : null,
+    o && !o.google ? row('warn', 'Google Drive bağlı değil', () => go('settings'), { sub: 'Dosya yüklenemez ve onaylanamaz', cls: 'late' }) : null,
+    o?.summary.items.length ? row('file', `Günlük özet: ${o.summary.items.length} dosya silindi`, () => go('review'), { sub: 'Bakıp "Gördüm" deyin', cls: 'warnline' }) : null,
+    n?.overdue ? row('warn', `${n.overdue} karar gecikti`, () => go('decisions'), { sub: isAdmin() ? 'Kararlara bakın' : 'Biriminizin kararlarına bakın', cls: 'late' }) : null,
+    h('div', { class: 'tiles' },
+      tile('t1', 'pencil', 'Tutanak yaz', draft ? 'Taslağınız var' : '4 kısa adım', 'write'),
+      tile('t2', 'camera', 'Dosya yükle', 'Fotoğraf, video, rapor', 'upload'),
+      tile('t3', 'done', 'Kararlar', n ? `${n.open} açık` : 'Alınan kararlar', 'decisions'),
+      tile('t4', 'folder', 'Arşiv', 'Tutanak ve dosyalar', 'archive')),
+    isAdmin() ? row('sliders', 'Rapor ve yönetim', () => go('manage')) : null,
+    isAdmin() && !jobs ? row('done', 'Onay bekleyen iş yok', () => go('review'), { cls: 'plain' }) : null,
+  ];
+}
+async function archivePage() {
+  return [h('h1', {}, 'Arşiv'),
+    row('pencil', 'Tutanaklar', () => go('minutes'), { sub: 'Toplantı tutanakları', badge: S.over?.minutes, cls: 'big' }),
+    row('folder', 'Dosyalar', () => go('files'), { sub: 'Fotoğraf, video ve raporlar', cls: 'big' })];
 }
 
 /* ---------- yükleme ---------- */
 let queueBox;
 async function uploadPage() {
-  const unit = isAdmin() ? h('select', { 'aria-label': 'Birim' }, h('option', { value: '' }, 'Birim seçin'), ...S.units.filter((u) => u.active).map((u) => h('option', { value: u.id }, u.name))) : null;
+  let unit = '';
+  const units = isAdmin() ? picker('Birim', S.units.filter((u) => u.active).map((u) => [String(u.id), u.name]), unit, (v) => (unit = v)) : null;
   const note = h('input', { maxlength: 300, placeholder: 'Örnek: Yıl sonu programı' }), date = h('input', { type: 'date', max: S.today, value: S.today });
-  const input = h('input', { type: 'file', multiple: true, onchange: () => {
-    if (unit && !unit.value) { toast('Önce birim seçin.'); input.value = ''; unit.focus(); return; }
-    uploader.add([...input.files], { note: note.value, date: date.value || S.today, unit: unit?.value }); input.value = '';
-  } });
+  const chooseUnit = () => { toast('Önce birim seçin.'); units.scrollIntoView({ block: 'center' }); units.querySelector('button')?.focus({ preventScroll: true }); };
+  const source = (cls, iconName, title, sub, attrs) => {
+    const input = h('input', { type: 'file', ...attrs,
+      onclick: (e) => { if (units && !unit) { e.preventDefault(); chooseUnit(); } },
+      onchange: () => {
+        if (units && !unit) { input.value = ''; return chooseUnit(); }
+        uploader.add([...input.files], { note: note.value, date: date.value || S.today, unit: unit || undefined }); input.value = ''; scrollTo(0, 0);
+      } });
+    return h('label', { class: `choose ${cls}` }, h('span', { class: 'bubble' }, icon(iconName)), h('span', {}, h('b', {}, title), h('small', {}, sub)), input);
+  };
   queueBox = h('div', { class: 'stack' }); drawQueue();
-  return [unit && h('label', {}, 'Hangi birim için', unit), h('label', { class: 'pick' }, 'Dosya seç', h('small', {}, 'Fotoğraf, video veya rapor. Birden çok seçebilirsiniz.'), input),
-    h('details', {}, h('summary', { class: 'soft' }, 'Açıklama veya tarih ekle (isteğe bağlı)'), h('div', { class: 'stack', style: 'margin-top:12px' }, h('label', {}, 'Açıklama', note), h('label', {}, 'Faaliyet tarihi', date), h('p', { class: 'soft' }, 'Dosyaları seçmeden önce doldurun; seçtiğiniz tüm dosyalara yazılır.'))), queueBox];
+  return [h('h1', {}, 'Dosya yükle'), queueBox,
+    units ? question(1, 'Hangi birim için?') : null, units,
+    question(units ? 2 : null, 'Ne göndereceksiniz?'),
+    source('t2', 'camera', 'Fotoğraf çek', 'Kamerayı açar', { accept: 'image/*', capture: 'environment', 'aria-label': 'Fotoğraf çek' }),
+    source('t1', 'folder', 'Telefondan seç', 'Fotoğraf, video veya rapor. Birden çok seçebilirsiniz.', { multiple: true, 'aria-label': 'Telefondan seç' }),
+    h('details', {}, h('summary', {}, icon('pencil'), h('span', { class: 'grow' }, 'Açıklama veya tarih ekle'), icon('plus')), h('div', { class: 'stack' }, h('label', {}, 'Açıklama', note), h('label', {}, 'Faaliyet tarihi', date), h('p', { class: 'soft' }, 'Dosyaları seçmeden önce doldurun; seçtiğiniz tüm dosyalara yazılır.'))),
+    h('p', { class: 'soft center' }, 'Seçince gönderim başlar. Yönetici onaylayınca arşive girer.')];
 }
 function drawQueue() {
   if (!queueBox) return;
-  const q = uploader.items; if (!q.length) return queueBox.replaceChildren();
+  const q = uploader.items; queueBox.hidden = !q.length; if (!q.length) return queueBox.replaceChildren();
   const left = q.filter((i) => !['done', 'skipped'].includes(i.state)).length;
-  queueBox.replaceChildren(h('div', { class: 'row' }, h('h2', { class: 'grow' }, left ? `${left} dosya yükleniyor` : 'Yükleme bitti'), left ? null : h('button', { class: 'btn', onclick: () => uploader.clear() }, 'Listeyi temizle')),
-    h('p', { class: 'soft' }, left ? 'Bitene kadar bu sayfa açık kalsın. İnternet koparsa kaldığı yerden sürer.' : 'Dosyalar yönetici onayına gönderildi.'),
+  queueBox.replaceChildren(h('h2', {}, left ? `${left} dosya yükleniyor` : 'Yükleme bitti'),
+    h('p', { class: 'soft' }, left ? 'Bitene kadar uygulama açık kalsın. İnternet koparsa kaldığı yerden sürer.' : 'Dosyalar yönetici onayına gönderildi.'),
     h('div', { class: 'list' }, ...q.map((i) => h('div', { class: 'item' }, h('div', { class: 'body' }, h('div', { class: 'name' }, i.file.name),
       h('div', { class: 'meta' }, i.state === 'error' ? i.error : `${size(i.file.size)}, ${{ wait: 'sırada', hash: 'hazırlanıyor', send: `%${Math.floor(i.progress * 100)}`, offline: 'internet bekleniyor', done: 'gönderildi', skipped: 'vazgeçildi' }[i.state]}`),
       ['send', 'offline'].includes(i.state) ? h('progress', { value: i.progress, max: 1, 'aria-label': i.file.name }) : null),
-    i.state === 'error' ? h('button', { class: 'btn', onclick: () => uploader.retry(i) }, 'Tekrar dene') : null))));
+    i.state === 'error' ? h('button', { class: 'btn', onclick: () => uploader.retry(i) }, 'Tekrar dene') : null))),
+    ...(left ? [] : [h('button', { class: 'btn', onclick: () => uploader.clear() }, 'Listeyi temizle')]));
 }
 
 /* ---------- dosya listesi ---------- */
@@ -141,12 +233,12 @@ async function filesPage(trash = false) {
       const r = await call('/files?' + new URLSearchParams({ ...st, ...(trash ? { status: 'trash' } : {}), skip: append ? files.length : 0 }));
       if (mine !== seq) return;
       files = append ? [...files, ...r.files] : r.files; more.hidden = !r.more;
-      list.replaceChildren(...(files.length ? files.map((f) => fileRow(f, () => fileDialog(f, () => load()), !trash)) : [h('p', { class: 'empty' }, trash ? 'Çöp kutusu boş.' : st.q || st.year || st.unit ? 'Bu aramaya uyan dosya yok.' : 'Henüz dosya yok. İlk dosyayı Yükle bölümünden gönderin.')]));
+      list.replaceChildren(...(files.length ? files.map((f) => fileRow(f, () => fileDialog(f, () => load()), !trash)) : [h('p', { class: 'empty' }, trash ? 'Çöp kutusu boş.' : st.q || st.year || st.unit ? 'Bu aramaya uyan dosya yok.' : 'Henüz dosya yok. İlk dosyayı ana sayfadaki "Dosya yükle" ile gönderin.')]));
     } catch (e) { toast(e.message); }
   }
   let timer; const y = +S.today.slice(0, 4);
   await load();
-  if (trash) return [h('p', { class: 'soft' }, 'Silinen dosyalar 30 gün içinde geri alınabilir.'), list, more];
+  if (trash) return [h('h1', {}, 'Çöp kutusu'), h('p', { class: 'soft' }, 'Silinen dosyalar 30 gün içinde geri alınabilir.'), list, more];
   return [h('h1', {}, isAdmin() ? 'Dosyalar' : `${S.me.unit} dosyaları`),
     h('input', { type: 'search', placeholder: 'Ad, açıklama veya kişi ara', 'aria-label': 'Ara', oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } }),
     h('div', { class: 'row' }, h('select', { class: 'grow', 'aria-label': 'Yıl', onchange: (e) => { st.year = e.target.value; load(); } }, h('option', { value: '' }, 'Tüm yıllar'), ...Array.from({ length: Math.max(1, y - 2024) }, (_, i) => h('option', {}, y - i))),
@@ -161,11 +253,11 @@ function preview(f) {
 }
 function fileDialog(f, changed) {
   const act = (label, cls, fn) => h('button', { class: `btn ${cls}`, onclick: async (e) => { e.target.disabled = true; try { if (await fn() !== false) { d.close(); changed(); } else e.target.disabled = false; } catch (err) { toast(err.message); e.target.disabled = false; } } }, label);
-  const d = modal(preview(f), h('h2', { style: 'overflow-wrap:anywhere' }, f.note || f.name), h('div', { class: 'soft', style: 'overflow-wrap:anywhere' },
+  const d = modal(preview(f), h('h2', {}, f.note || f.name), h('div', { class: 'facts soft' },
     f.note ? h('p', {}, f.name) : null, h('p', {}, `${f.unit}, ${day(f.date)}, ${size(f.size)}`), h('p', {}, `Yükleyen: ${f.user}, ${when(f.at)}`),
     f.decidedBy ? h('p', {}, `${f.status === 'rejected' ? 'Geri çeviren' : 'Onaylayan'}: ${f.decidedBy}, ${when(f.decidedAt)}`) : null, f.deletedBy ? h('p', {}, `Silen: ${f.deletedBy}, ${when(f.deletedAt)}`) : null,
     f.reason ? h('p', {}, `Sebep: ${f.reason}`) : null, f.replaces ? h('p', {}, 'Onaylanınca eski kopyanın yerine geçer.') : null, f.expires ? h('p', {}, `${f.status === 'deleted' ? 'Kalıcı silinme' : 'Onaylanmazsa silinir'}: ${when(f.expires)}`) : null),
-  h('div', { class: 'row' }, f.status !== 'rejected' && (f.status !== 'deleted' || !f.decidedBy) ? h('a', { class: 'btn', style: 'display:inline-grid;place-items:center;text-decoration:none;color:inherit', href: `/api/files/${f.id}/content?download` }, 'İndir') : null,
+  h('div', { class: 'stack' }, f.status !== 'rejected' && (f.status !== 'deleted' || !f.decidedBy) ? h('a', { class: 'btn main', href: `/api/files/${f.id}/content?download` }, 'İndir') : null,
     f.canDelete ? act('Sil', 'bad', async () => { if (!await ask('Dosya çöp kutusuna taşınsın mı? 30 gün içinde yönetici geri alabilir.', 'Çöpe taşı')) return false; await call(`/files/${f.id}`, { method: 'DELETE' }); toast('Dosya çöp kutusuna taşındı.'); }) : null,
     f.status === 'deleted' && isAdmin() ? act('Geri al', 'ok', async () => { await call(`/admin/files/${f.id}/restore`, { body: {} }); toast('Dosya geri alındı.'); }) : null,
     h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat')));
@@ -194,23 +286,30 @@ async function reviewPage() {
         row.btns.hidden = false; row.err.textContent = e.message; toast(e.message); if (e.code === 'google' || e.status === 507) break;
       }
     }
-    approving = null; if (done) toast(`${done} dosya Drive'a kaydedildi.`); if (S.tab === 'review') go('review');
+    approving = null; if (done) toast(`${done} dosya Drive'a kaydedildi.`); if (cur.tab === 'review') go('review');
   }
   const rowOf = (f) => {
-    const err = h('div', { class: 'meta' });
-    const btns = h('div', { class: 'row', style: 'padding:0 12px 12px' }, h('button', { class: 'btn ok grow', onclick: () => run([f]) }, f.status === 'transferring' ? 'Aktarımı sürdür' : 'Onayla'), f.status === 'pending' ? h('button', { class: 'btn bad grow', onclick: () => rejectDialog(f) }, 'Geri çevir') : null);
-    const el = h('div', { style: 'border-top:1px solid var(--line)' }, fileRow(f, () => fileDialog(f, () => go('review')), f.status === 'transferring'), h('div', { style: 'padding:0 12px' }, err), btns);
+    const err = h('div', { class: 'meta rowmsg' });
+    const btns = h('div', { class: 'row actions' }, h('button', { class: 'btn ok grow', onclick: () => run([f]) }, f.status === 'transferring' ? 'Aktarımı sürdür' : 'Onayla'), f.status === 'pending' ? h('button', { class: 'btn bad grow', onclick: () => rejectDialog(f) }, 'Geri çevir') : null);
+    const el = h('div', { class: 'card flush' }, fileRow(f, () => fileDialog(f, () => go('review')), f.status === 'transferring'), err, btns);
     rows.set(f.id, { el, btns, err }); return el;
   };
   const late = files.filter((f) => f.expires && f.expires - Date.now() < 7 * 86400e3).length;
-  return [h('h1', {}, files.length ? `${files.length} dosya onay bekliyor` : 'Onay bekleyen dosya yok'),
-    o.google ? null : h('div', { class: 'note bad' }, h('p', {}, 'Google Drive bağlı değil. Bağlanana kadar dosya yüklenemez ve onaylanamaz.'), h('button', { class: 'btn', onclick: () => go('manage', 'settings') }, 'Bağlantı ayarına git')),
+  // Waiting minutes come first in the list, so the first page holds them.
+  const minutes = o.minutes ? (await call('/minutes')).minutes.filter((m) => m.status === 'pending') : [];
+  const jobs = files.length + o.minutes;
+  return [h('h1', {}, jobs ? `${jobs} iş onayınızı bekliyor` : 'Onay bekleyen iş yok'),
+    o.google ? null : h('div', { class: 'note bad' }, h('p', {}, 'Google Drive bağlı değil. Bağlanana kadar dosya yüklenemez ve onaylanamaz.'), h('button', { class: 'btn', onclick: () => go('settings') }, 'Bağlantı ayarına git')),
     o.summary.items.length ? h('div', { class: 'note' }, h('h2', {}, `Günlük özet: ${o.summary.items.length} dosya silindi`), h('ul', {}, ...o.summary.items.slice(0, 8).map((i) => h('li', {}, `${i.user} sildi: ${i.detail} (${i.unit}, ${when(i.at)})`))),
       o.summary.items.length > 8 ? h('p', { class: 'soft' }, `ve ${o.summary.items.length - 8} dosya daha`) : null,
-      h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => { await call('/admin/summary/ack', { body: { until: o.summary.until } }); go('review'); } }, 'Gördüm'), h('button', { class: 'btn', onclick: () => go('manage', 'trash') }, 'Çöp kutusunu aç'))) : null,
+      h('div', { class: 'row' }, h('button', { class: 'btn dark grow', onclick: async () => { await call('/admin/summary/ack', { body: { until: o.summary.until } }); go('review'); } }, 'Gördüm'), h('button', { class: 'btn grow', onclick: () => go('trash') }, 'Çöp kutusunu aç'))) : null,
+    minutes.length ? h('h2', {}, `Tutanaklar (${o.minutes})`) : null,
+    minutes.length ? h('p', { class: 'soft' }, 'Açıp okuduktan sonra onaylayın.') : null,
+    ...minutes.map((m) => row('pencil', `${m.unit}, ${day(m.date)}`, () => go('minute', m.id), { sub: [m.user, m.first].filter(Boolean).join(' · ') })),
+    files.length ? h('h2', {}, `Dosyalar (${files.length})`) : null,
     late ? h('p', { class: 'soft' }, `${late} dosyanın süresi 7 gün içinde doluyor.`) : null,
-    files.length > 1 ? all : null, files.length ? h('p', { class: 'soft' }, "Onay sürerken bu sayfa açık kalsın. Kapanırsa sonra kaldığı yerden sürdürürsünüz.") : h('p', { class: 'soft' }, 'Yeni yüklenen dosyalar burada görünür.'),
-    files.length ? h('div', { class: 'list' }, ...files.map(rowOf)) : null];
+    files.length > 1 ? all : null, files.length ? h('p', { class: 'soft' }, "Onay sürerken bu sayfa açık kalsın. Kapanırsa sonra kaldığı yerden sürdürürsünüz.") : h('p', { class: 'soft' }, 'Yeni yüklenen dosyalar ve tutanaklar burada görünür.'),
+    ...files.map(rowOf)];
 }
 function rejectDialog(f) {
   const d = modal(h('h2', {}, 'Geri çevir'), h('p', { class: 'soft' }, 'Dosya silinir, yükleyen kişi sebebi görür. Bu işlem geri alınamaz.'), form([field('Sebep (isteğe bağlı)', { name: 'reason', maxlength: 300 })], 'Geri çevir', async (v) => {
@@ -224,8 +323,8 @@ async function reportPage(year) {
   const r = await call('/admin/report?year=' + (typeof year === 'string' ? year : '')); const cur = r.now.slice(0, 4) === r.year ? +r.now.slice(5, 7) - 1 : -1;
   const silent = cur >= 0 ? r.units.filter((u) => !u.months[cur]).map((u) => u.name) : [];
   requestAnimationFrame(() => { const c = document.querySelector('th.nowm'), b = c?.closest('.scroll'); if (b) b.scrollLeft = c.offsetLeft + c.offsetWidth - b.clientWidth + 12; });
-  return [h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Birim raporu'), h('select', { style: 'width:auto', 'aria-label': 'Yıl', onchange: async (e) => main.replaceChildren(...(await reportPage(e.target.value)).filter(Boolean)) }, ...r.years.map((y) => h('option', { selected: y === r.year }, y)))),
-    cur < 0 ? null : h('div', { class: 'note', style: silent.length ? '' : 'background:var(--teal-soft)' }, h('p', {}, silent.length ? `Bu ay dosya göndermeyen: ${silent.join(', ')}` : 'Bu ay bütün birimler dosya göndermiş.')),
+  return [h('div', { class: 'row' }, h('h1', { class: 'grow' }, 'Birim raporu'), h('select', { class: 'auto', 'aria-label': 'Yıl', onchange: async (e) => main.replaceChildren(...(await reportPage(e.target.value)).filter(Boolean)) }, ...r.years.map((y) => h('option', { selected: y === r.year }, y)))),
+    cur < 0 ? null : h('div', { class: `note ${silent.length ? '' : 'good'}` }, h('p', {}, silent.length ? `Bu ay dosya göndermeyen: ${silent.join(', ')}` : 'Bu ay bütün birimler dosya göndermiş.')),
     h('div', { class: 'scroll', tabindex: 0, role: 'region', 'aria-label': 'Aylara göre dosya sayısı' }, h('table', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Birim'), h('th', {}, 'Toplam'), ...MONTHS.map((m, i) => h('th', { class: i === cur ? 'nowm' : '' }, m)))),
       h('tbody', {}, ...r.units.map((u) => h('tr', {}, h('th', {}, u.name), h('td', {}, h('b', {}, u.months.reduce((a, b) => a + b, 0))), ...u.months.map((n, i) => h('td', { class: (n ? '' : 'zero ') + (i === cur ? 'nowm' : '') }, cur >= 0 && i > cur ? '' : n))))))),
     h('p', { class: 'soft' }, 'Sayılar faaliyet tarihine göredir. Onay bekleyenler dahil, silinen ve geri çevrilenler hariçtir.')];
@@ -233,46 +332,51 @@ async function reportPage(year) {
 
 /* ---------- yönetim ---------- */
 async function managePage() {
-  const tabs = h('div', { class: 'tabs' }, ...[['users', 'Kullanıcılar'], ['units', 'Birimler'], ['trash', 'Çöp kutusu'], ['log', 'Kayıt defteri'], ['settings', 'Google Drive']].map(([id, t]) => h('button', { 'aria-pressed': S.manage === id, onclick: () => go('manage', id) }, t)));
-  return [h('h1', {}, 'Yönetim'), tabs, ...await { users: usersPage, units: unitsPage, trash: () => filesPage(true), log: logPage, settings: settingsPage }[S.manage]()];
+  return [h('h1', {}, 'Rapor ve yönetim'),
+    row('file', 'Birim raporu', () => go('report'), { sub: 'Aylara göre dosya sayısı', cls: 'big' }),
+    row('user', 'Kullanıcılar', () => go('users'), { sub: 'Hesaplar ve şifreler', cls: 'big' }),
+    row('sliders', 'Birimler', () => go('units'), { cls: 'big' }),
+    row('folder', 'Çöp kutusu', () => go('trash'), { sub: 'Silinen dosyaları geri alın', cls: 'big' }),
+    row('calendar', 'Kayıt defteri', () => go('log'), { sub: 'Kim ne yaptı', cls: 'big' }),
+    row('upload', 'Google Drive', () => go('settings'), { sub: S.over.google ? 'Bağlı' : 'Bağlı değil', cls: 'big' })];
 }
 const tempPass = () => { const a = 'abcdefghjkmnpqrstuvwxyz23456789', b = crypto.getRandomValues(new Uint32Array(10)); return [...b].map((n) => a[n % a.length]).join(''); };
-const showPass = (name, username, p) => { const t = `Emanet giriş\nAdres: ${location.origin}\nKullanıcı adı: ${username}\nGeçici şifre: ${p}`; const d = modal(h('h2', {}, `${name} için giriş bilgisi`), h('p', { class: 'soft' }, 'Bu şifre bir daha gösterilmez. İlk girişte değiştirmesi istenir.'), h('pre', { style: 'white-space:pre-wrap;margin:0;font-size:16px;user-select:all;overflow-wrap:anywhere' }, t), h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => { try { await navigator.clipboard.writeText(t); toast('Kopyalandı.'); } catch { toast('Kopyalanamadı. Metni elle seçin.'); } } }, 'Kopyala'), h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'))); };
+const showPass = (name, username, p) => { const t = `Emanet giriş\nAdres: ${location.origin}\nKullanıcı adı: ${username}\nGeçici şifre: ${p}`; const d = modal(h('h2', {}, `${name} için giriş bilgisi`), h('p', { class: 'soft' }, 'Bu şifre bir daha gösterilmez. İlk girişte değiştirmesi istenir.'), h('pre', { class: 'secret' }, t), h('div', { class: 'row' }, h('button', { class: 'btn main', onclick: async () => { try { await navigator.clipboard.writeText(t); toast('Kopyalandı.'); } catch { toast('Kopyalanamadı. Metni elle seçin.'); } } }, 'Kopyala'), h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'))); };
 async function usersPage() {
   const { users } = await call('/admin/users');
-  return [h('button', { class: 'btn main', onclick: () => userDialog() }, 'Kullanıcı ekle'), h('div', { class: 'list' }, ...users.map((u) => h('button', { class: 'item', onclick: () => userDialog(u) }, h('div', { class: 'body' }, h('div', { class: 'name' }, u.name), h('div', { class: 'meta' }, [u.title, u.role === 'admin' ? 'Yönetici' : u.unit, u.username].filter(Boolean).join(', '))), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
+  return [h('h1', {}, 'Kullanıcılar'), h('button', { class: 'btn main', onclick: () => userDialog() }, icon('plus'), 'Kullanıcı ekle'), h('div', { class: 'list' }, ...users.map((u) => h('button', { class: 'item', onclick: () => userDialog(u) }, h('div', { class: 'body' }, h('div', { class: 'name' }, u.name), h('div', { class: 'meta' }, [u.title, u.role === 'admin' ? 'Yönetici' : u.unit, u.username].filter(Boolean).join(', '))), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
 }
 function userDialog(u) {
   const unit = h('select', { name: 'unit' }, ...S.units.filter((x) => x.active || x.id === u?.unitId).map((x) => h('option', { value: x.id, selected: x.id === u?.unitId }, x.name))), unitBox = h('label', { hidden: u?.role === 'admin' }, 'Birim', unit);
-  const role = h('select', { name: 'role', onchange: () => { unitBox.hidden = role.value === 'admin'; unitBox.style.display = unitBox.hidden ? 'none' : ''; } }, h('option', { value: 'user' }, 'Birim kullanıcısı'), h('option', { value: 'admin', selected: u?.role === 'admin' }, 'Yönetici')); if (unitBox.hidden) unitBox.style.display = 'none';
+  const role = h('select', { name: 'role', onchange: () => { unitBox.hidden = role.value === 'admin'; } }, h('option', { value: 'user' }, 'Birim kullanıcısı'), h('option', { value: 'admin', selected: u?.role === 'admin' }, 'Yönetici'));
   const d = modal(h('h2', {}, u ? u.name : 'Kullanıcı ekle'), form([field('Ad soyad', { name: 'name', required: true, value: u?.name || '' }), u ? null : userField(), field('Görevi (isteğe bağlı)', { name: 'title', value: u?.title || '', placeholder: 'Örnek: Eğitim başkanı' }), h('label', {}, 'Yetki', role), unitBox].filter(Boolean), u ? 'Kaydet' : 'Hesabı oluştur', async (v) => {
-    if (u) { await call('/admin/users/' + u.id, { body: v }); d.close(); toast('Kaydedildi.'); return go('manage'); }
-    const p = tempPass(); await call('/admin/users', { body: { ...v, key: await deriveKey(v.username, p) } }); d.close(); go('manage'); showPass(v.name, v.username.trim().toLowerCase(), p);
-  }), u && u.id !== S.me.id ? h('div', { class: 'row' }, h('button', { class: 'btn', onclick: async () => {
+    if (u) { await call('/admin/users/' + u.id, { body: v }); d.close(); toast('Kaydedildi.'); return go('users'); }
+    const p = tempPass(); await call('/admin/users', { body: { ...v, key: await deriveKey(v.username, p) } }); d.close(); go('users'); showPass(v.name, v.username.trim().toLowerCase(), p);
+  }), u && u.id !== S.me.id ? h('div', { class: 'stack' }, h('button', { class: 'btn', onclick: async () => {
     if (!await ask(`${u.name} için yeni şifre oluşturulsun mu? Eski şifresi çalışmaz.`, 'Yeni şifre oluştur')) return;
     try { const p = tempPass(); await call(`/admin/users/${u.id}/password`, { body: { key: await deriveKey(u.username, p) } }); d.close(); showPass(u.name, u.username, p); } catch (e) { toast(e.message); }
   } }, 'Şifreyi sıfırla'), h('button', { class: 'btn bad', onclick: async () => {
     if (u.active && !await ask(`${u.name} artık giriş yapamasın mı? Yüklediği dosyalar kalır.`, 'Hesabı kapat')) return;
-    try { await call(`/admin/users/${u.id}/active`, { body: { active: !u.active } }); d.close(); go('manage'); } catch (e) { toast(e.message); }
+    try { await call(`/admin/users/${u.id}/active`, { body: { active: !u.active } }); d.close(); go('users'); } catch (e) { toast(e.message); }
   } }, u.active ? 'Hesabı kapat' : 'Hesabı aç')) : null, h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
 }
 async function unitsPage() {
   S.units = (await call('/me')).units;
-  const edit = (u) => { const d = modal(h('h2', {}, u ? 'Birimi düzenle' : 'Birim ekle'), form([field('Birim adı', { name: 'name', required: true, maxlength: 40, value: u?.name || '' })], 'Kaydet', async (v) => { await call('/admin/units' + (u ? '/' + u.id : ''), { body: { ...v, active: u ? !!u.active : true } }); d.close(); go('manage'); }),
+  const edit = (u) => { const d = modal(h('h2', {}, u ? 'Birimi düzenle' : 'Birim ekle'), form([field('Birim adı', { name: 'name', required: true, maxlength: 40, value: u?.name || '' })], 'Kaydet', async (v) => { await call('/admin/units' + (u ? '/' + u.id : ''), { body: { ...v, active: u ? !!u.active : true } }); d.close(); go('units'); }),
     u ? h('p', { class: 'soft' }, "Yeni ad, Drive'da daha önce açılmış klasörün adını değiştirmez.") : null,
-    u ? h('button', { class: 'btn bad', onclick: async () => { try { await call('/admin/units/' + u.id, { body: { name: u.name, active: !u.active } }); d.close(); go('manage'); } catch (e) { toast(e.message); } } }, u.active ? 'Birimi kapat' : 'Birimi aç') : null, h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç')); };
-  return [h('button', { class: 'btn main', onclick: () => edit() }, 'Birim ekle'), h('div', { class: 'list' }, ...S.units.map((u) => h('button', { class: 'item', onclick: () => edit(u) }, h('div', { class: 'body name' }, u.name), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
+    u ? h('button', { class: 'btn bad', onclick: async () => { try { await call('/admin/units/' + u.id, { body: { name: u.name, active: !u.active } }); d.close(); go('units'); } catch (e) { toast(e.message); } } }, u.active ? 'Birimi kapat' : 'Birimi aç') : null, h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç')); };
+  return [h('h1', {}, 'Birimler'), h('button', { class: 'btn main', onclick: () => edit() }, icon('plus'), 'Birim ekle'), h('div', { class: 'list' }, ...S.units.map((u) => h('button', { class: 'item', onclick: () => edit(u) }, h('div', { class: 'body name' }, u.name), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
 }
 async function logPage() {
   const list = h('div', { class: 'list' }), more = h('button', { class: 'btn', onclick: () => load() }, 'Daha eskileri göster'); let last = '';
   async function load() { const { log } = await call('/admin/log?before=' + last); last = log.at(-1)?.id || last; more.hidden = log.length < 80; list.append(...log.map((l) => h('div', { class: 'item' }, h('div', { class: 'body' }, h('div', {}, h('b', {}, l.user), ' ', l.action), h('div', { class: 'meta' }, [l.detail, l.unit, when(l.at)].filter(Boolean).join(', ')))))); }
-  await load(); return [list, more];
+  await load(); return [h('h1', {}, 'Kayıt defteri'), list, more];
 }
 async function settingsPage() {
   const o = S.over;
-  return [h('div', { class: o.google ? 'note' : 'note bad', style: o.google ? 'background:var(--teal-soft)' : '' }, h('h2', {}, o.google ? 'Google Drive bağlı' : 'Google Drive bağlı değil'), o.google ? h('p', {}, o.google) : null,
+  return [h('h1', {}, 'Google Drive'), h('div', { class: `note ${o.google ? 'good' : 'bad'}` }, h('h2', {}, o.google ? 'Google Drive bağlı' : 'Google Drive bağlı değil'), o.google ? h('p', {}, o.google) : null,
     h('p', { class: 'soft' }, "Uygulama Drive'da kendi Emanet klasörünü açar ve yalnızca kendi yüklediği dosyaları görür. Drive'daki diğer dosyalara erişemez."),
-    h('button', { class: 'btn', onclick: async () => { try { location.href = (await call('/admin/google/start', { body: {} })).url; } catch (e) { toast(e.message); } } }, o.google ? 'Yeniden bağla' : "Google Drive'ı bağla")),
+    h('button', { class: 'btn main', onclick: async () => { try { location.href = (await call('/admin/google/start', { body: {} })).url; } catch (e) { toast(e.message); } } }, o.google ? 'Yeniden bağla' : "Google Drive'ı bağla")),
   h('div', { class: 'stack' }, h('h2', {}, 'Bekleme alanı'), h('progress', { max: o.limit, value: o.used, 'aria-label': 'Bekleme alanı doluluğu' }), h('p', { class: 'soft' }, `${size(o.used)} dolu, sınır ${size(o.limit)}. Onay bekleyen dosyalar caminin Drive hesabında, Emanet / Bekleyen klasöründe durur. Dosyalar onaylanınca yer açılır.`))];
 }
 addEventListener('beforeunload', (e) => { if (uploader.busy() || approving) e.preventDefault(); });
