@@ -5,11 +5,10 @@
   "assets": { "directory": "./public", "binding": "ASSETS", "run_worker_first": ["/api/*"] },
   // database_id: "wrangler d1 create emanet" çıktısından
   "d1_databases": [{ "binding": "DB", "database_name": "emanet", "database_id": "00000000-0000-0000-0000-000000000000", "migrations_dir": "migrations" }],
-  "r2_buckets": [{ "binding": "BUCKET", "bucket_name": "emanet-bekleyen" }],
-  "triggers": { "crons": ["15 3 * * *"] },
+  "triggers": { "crons": ["15 * * * *"] },
   "vars": {
     "MAX_FILE_MB": "1024",
-    // R2 ücretsiz alanı 10 GB; ücret çıkmasın diye 9 GB'ta yükleme durur
+    // Onay bekleyenler Drive'da en fazla bu kadar yer tutar (Drive'ın boş alanı ayrıca denetlenir)
     "MAX_WAITING_MB": "9000",
     "KEEP_DAYS": "30",
     "TIMEZONE": "Europe/London"

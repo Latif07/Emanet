@@ -12,7 +12,7 @@ Birimlerin rapor, fotoğraf ve videolarını yönetici onayıyla caminin Google 
 - Kurulum: [docs/KURULUM.md](docs/KURULUM.md)
 - Kararlar ve yol haritası: [docs/KARARLAR.md](docs/KARARLAR.md)
 
-Akış: telefon → Cloudflare R2 (bekleme, en çok 30 gün) → yönetici onayı → Drive `Emanet / yıl / birim`
+Akış: telefon → doğrudan Drive `Emanet / Bekleyen` (en çok 30 gün) → yönetici onayı → Drive `Emanet / yıl / birim`. Geri çevrilen veya 30 günde onaylanmayan dosya Drive çöpüne gider. Cloudflare için ödeme kartı gerekmez.
 
     npm install
     cp .dev.vars.example .dev.vars   # değerleri doldurun

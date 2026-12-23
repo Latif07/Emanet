@@ -1,7 +1,6 @@
 import { HttpError, cleanName, fail, hmac, json, lastEvening, localParts, randomHex, sameText, sha256, text } from './util.js';
 import * as drive from './drive.js';
 
-const PART = 5 * 1024 * 1024; // R2'nin izin verdiği en küçük parça: kopan bağlantıda en az kayıp
 const DAY = 86400e3;
 const HIDDEN = "status NOT IN ('uploading','deleted','expired')";
 const INLINE = /^(image\/(jpeg|png|gif|webp|heic|heif|avif)|video\/|audio\/|application\/pdf$)/;
@@ -61,8 +60,8 @@ const view = (env, f) => ({
   id: f.id, name: f.name, mime: f.mime, size: f.size, note: f.note, date: f.event_date, status: f.status, thumb: !!f.has_thumb,
   unit: f.unit_name, user: f.user_name, userId: f.user_id, at: f.created_at, reason: f.reject_reason,
   decidedBy: f.decided_name, decidedAt: f.decided_at, deletedBy: f.deleted_name, deletedAt: f.deleted_at,
-  progress: f.status === 'transferring' ? f.drive_offset / f.size : null, replaces: !!f.replaces_id,
-  expires: f.status === 'pending' ? f.created_at + keepMs(env) : f.status === 'deleted' ? (f.drive_id ? f.deleted_at : f.created_at) + keepMs(env) : null,
+  replaces: !!f.replaces_id,
+  expires: f.status === 'pending' ? f.created_at + keepMs(env) : f.status === 'deleted' ? (f.in_waiting ? f.created_at : f.deleted_at) + keepMs(env) : null,
 });
 async function fileFor(env, user, id) {
   const f = await env.DB.prepare(`${FILE_SELECT} WHERE f.id=?`).bind(id).first();
@@ -75,66 +74,77 @@ const own = async (env, user, id) => {
   return f.user_id === user.id && f.status === 'uploading' ? f : fail(409, 'Bu yükleme artık açık değil.');
 };
 
-async function initUpload(env, user, b) {
+const describe = (f, extra) => {
+  const when = new Date(f.created_at).toISOString().slice(0, 10);
+  return [f.note, `Yükleyen: ${f.user_name} (${f.unit_name}), ${when}`, extra].filter(Boolean).join('\n');
+};
+
+/**
+ * Where an unfinished upload stands. Opens a new Drive session when there is none or it died.
+ * The returned URL lets its holder write this one file, so it goes to the uploader only.
+ */
+async function resumeState(env, origin, f) {
+  if (f.drive_session) {
+    const p = await drive.sessionStatus(f.drive_session, f.size);
+    if (!p.lost) return { id: f.id, url: f.drive_session, offset: p.done ? f.size : p.offset, done: p.done };
+  }
+  if (await drive.findUpload(env, f)) return { id: f.id, url: null, offset: f.size, done: true };
+  const s = await drive.startUpload(env, f, origin, describe(f));
+  await env.DB.prepare("UPDATE files SET drive_session=?, drive_parent=? WHERE id=? AND status='uploading'").bind(s.url, s.parent, f.id).run();
+  return { id: f.id, url: s.url, offset: 0, done: false };
+}
+
+async function initUpload(env, user, url, b) {
   const size = Number(b.size);
   if (!Number.isSafeInteger(size) || size <= 0) fail(400, 'Dosya boş görünüyor.');
   if (size > +env.MAX_FILE_MB * 1048576) fail(413, `Dosya çok büyük. En fazla ${env.MAX_FILE_MB} MB yüklenebilir.`);
   if (!/^[a-f0-9]{64}$/.test(b.hash || '')) fail(400, 'Dosya okunamadı.');
   const unitId = user.role === 'admin' ? Number(b.unit) : user.unit_id;
-  if (!await env.DB.prepare('SELECT 1 FROM units WHERE id=? AND active=1').bind(unitId || 0).first()) fail(400, 'Birim seçin.');
+  const unit = await env.DB.prepare('SELECT name FROM units WHERE id=? AND active=1').bind(unitId || 0).first();
+  if (!unit) fail(400, 'Birim seçin.');
   const date = b.date || localParts(Date.now(), env.TIMEZONE).date;
   if (!/^20\d\d-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) fail(400, 'Tarih geçersiz.');
   const mime = /^[\w.+-]+\/[\w.+-]+$/.test(b.mime || '') ? b.mime.toLowerCase() : 'application/octet-stream';
+  if (!await drive.connected(env)) fail(409, 'Google Drive henüz bağlı değil, bu yüzden dosya yüklenemiyor. Yöneticiye haber verin.', { code: 'google' });
 
   // Yarım kalmış aynı yükleme varsa oradan devam
-  const half = await env.DB.prepare("SELECT id FROM files WHERE user_id=? AND unit_id=? AND hash=? AND size=? AND status='uploading'").bind(user.id, unitId, b.hash, size).first();
-  if (half) {
-    const { results } = await env.DB.prepare('SELECT n FROM parts WHERE file_id=?').bind(half.id).all();
-    return json({ id: half.id, part: PART, have: results.map((r) => r.n) });
-  }
+  const half = await env.DB.prepare(`${FILE_SELECT} WHERE f.user_id=? AND f.unit_id=? AND f.hash=? AND f.size=? AND f.status='uploading'`).bind(user.id, unitId, b.hash, size).first();
+  if (half) return json(await resumeState(env, url.origin, half));
   const dup = await env.DB.prepare(`${FILE_SELECT} WHERE f.unit_id=? AND f.hash=? AND f.size=? AND f.status IN ('pending','transferring','approved') ORDER BY f.created_at DESC`).bind(unitId, b.hash, size).first();
   if (dup && !['keep', 'replace'].includes(b.duplicate)) fail(409, 'Bu dosya daha önce yüklenmiş.', { duplicate: { ...view(env, dup), canReplace: canDelete(user, dup) } });
   const replaces = dup && b.duplicate === 'replace' ? (canDelete(user, dup) ? dup.id : fail(403, 'Başkasının dosyasını değiştiremezsiniz.')) : null;
 
-  const { used } = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_r2=1').first();
+  const { used } = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_waiting=1').first();
   if (used + size > +env.MAX_WAITING_MB * 1048576) fail(507, 'Bekleme alanı dolu. Yönetici bekleyen dosyaları onaylayınca yer açılır.');
+  const free = await drive.freeSpace(env);
+  if (free !== null && size > free) fail(507, "Google Drive'da yeterli yer yok. Yöneticiye haber verin.");
 
-  const id = crypto.randomUUID();
-  const up = await env.BUCKET.createMultipartUpload('files/' + id, { httpMetadata: { contentType: mime } });
-  await env.DB.prepare(`INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,upload_id,replaces_id,created_at)
-    VALUES(?,?,?,?,?,?,?,?,?,'uploading',?,?,?)`)
-    .bind(id, unitId, user.id, cleanName(b.name), mime, size, b.hash, text(b.note, 300), date, up.uploadId, replaces, Date.now()).run();
-  return json({ id, part: PART, have: [] });
+  const f = { id: crypto.randomUUID(), name: cleanName(b.name), mime, size, note: text(b.note, 300), user_name: user.name, unit_name: unit.name, created_at: Date.now() };
+  const s = await drive.startUpload(env, f, url.origin, describe(f));
+  await env.DB.prepare(`INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,drive_session,drive_parent,replaces_id,created_at)
+    VALUES(?,?,?,?,?,?,?,?,?,'uploading',?,?,?,?)`)
+    .bind(f.id, unitId, user.id, f.name, mime, size, b.hash, f.note, date, s.url, s.parent, replaces, f.created_at).run();
+  return json({ id: f.id, url: s.url, offset: 0, done: false });
 }
 
-async function putPart(env, user, req, id, n) {
-  const f = await own(env, user, id);
-  const count = Math.ceil(f.size / PART);
-  if (n < 1 || n > count) fail(400, 'Parça geçersiz.');
-  const want = n < count ? PART : f.size - PART * (count - 1);
-  if (Number(req.headers.get('content-length')) !== want) fail(400, 'Parça boyutu yanlış.');
-  const p = await env.BUCKET.resumeMultipartUpload('files/' + id, f.upload_id).uploadPart(n, req.body);
-  await env.DB.prepare('INSERT INTO parts(file_id,n,etag) VALUES(?1,?2,?3) ON CONFLICT(file_id,n) DO UPDATE SET etag=?3').bind(id, n, p.etag).run();
-  return json({ ok: true });
-}
-
+/** Marks an upload pending, only after Drive itself confirms what landed. Nothing from the client is trusted here. */
 async function complete(env, user, id) {
   const f = await fileFor(env, user, id);
   if (f.user_id !== user.id) fail(404, 'Dosya bulunamadı.');
   if (f.status === 'pending') return json({ ok: true }); // yanıt yolda kaybolduysa tekrar çağrı zararsız
   if (f.status !== 'uploading') fail(409, 'Bu yükleme artık açık değil.');
-  const { results } = await env.DB.prepare('SELECT n partNumber, etag FROM parts WHERE file_id=? ORDER BY n').bind(id).all();
-  if (results.length !== Math.ceil(f.size / PART)) fail(409, 'Eksik parça var.', { code: 'missing' });
-  try {
-    await env.BUCKET.resumeMultipartUpload('files/' + id, f.upload_id).complete(results);
-  } catch (e) {
-    if ((await env.BUCKET.head('files/' + id))?.size !== f.size) throw e;
+  const p = f.drive_session ? await drive.sessionStatus(f.drive_session, f.size) : { lost: true };
+  const driveId = p.done ? p.driveId : p.lost ? await drive.findUpload(env, f) : null;
+  if (!driveId) fail(409, 'Yükleme tamamlanmadı. Tekrar deneyin.', { code: 'missing' });
+  const meta = await drive.metadata(env, driveId);
+  const ours = meta?.appProperties?.emanetId === f.id;
+  if (!ours || meta.trashed || Number(meta.size) !== f.size || !meta.parents?.includes(f.drive_parent)) {
+    if (ours) await drive.setTrashed(env, driveId, true);
+    await env.DB.prepare("UPDATE files SET drive_session=NULL WHERE id=? AND status='uploading'").bind(id).run();
+    fail(409, 'Yükleme doğrulanamadı. Tekrar deneyin.', { code: 'verify' });
   }
-  await env.DB.batch([
-    env.DB.prepare("UPDATE files SET status='pending', created_at=?, upload_id=NULL WHERE id=? AND status='uploading'").bind(Date.now(), id),
-    env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(id),
-    log(env, user, 'yükledi', { file: f }),
-  ]);
+  const r = await env.DB.prepare("UPDATE files SET status='pending', created_at=?, drive_id=?, drive_session=NULL WHERE id=? AND status='uploading'").bind(Date.now(), driveId, id).run();
+  if (r.meta.changes) await log(env, user, 'yükledi', { file: f }).run();
   return json({ ok: true });
 }
 
@@ -145,7 +155,7 @@ async function listFiles(env, user, q) {
   else if (q.get('unit')) add('f.unit_id=?', +q.get('unit'));
   const s = q.get('status');
   if (s === 'waiting') w.push("f.status IN ('pending','transferring')");
-  else if (s === 'trash') add("f.status='deleted' AND ((f.drive_id IS NOT NULL AND f.deleted_at>?) OR (f.drive_id IS NULL AND f.in_r2=1))", Date.now() - keepMs(env));
+  else if (s === 'trash') add("f.status='deleted' AND (f.in_waiting=1 OR f.deleted_at>?)", Date.now() - keepMs(env));
   else w.push('f.' + HIDDEN);
   if (/^\d{4}$/.test(q.get('year') || '')) add('substr(f.event_date,1,4)=?', q.get('year'));
   if (q.get('q')) { const like = `%${text(q.get('q'), 60).replace(/[\\%_]/g, '\\$&')}%`; add("(f.name LIKE ? ESCAPE '\\' OR f.note LIKE ? ESCAPE '\\' OR u.name LIKE ? ESCAPE '\\')", like, like, like); }
@@ -166,16 +176,12 @@ async function content(env, user, req, id, download) {
   const range = parseRange(req.headers.get('range'), f.size);
   if (range === 'bad') return new Response(null, { status: 416, headers: { 'content-range': `bytes */${f.size}` } });
   const from = range ? range.start : 0, to = range ? range.end : f.size - 1;
-  let body;
-  if (f.status === 'approved' && f.drive_id) {
-    const r = await drive.api(env, `/drive/v3/files/${f.drive_id}?alt=media`, range ? { headers: { range: `bytes=${from}-${to}` } } : {});
-    if (r.status === 404) fail(404, "Dosya Drive'da bulunamadı. Doğrudan Drive'dan silinmiş olabilir.");
-    if (!r.ok) fail(502, 'Dosya Drive\'dan açılamadı.');
-    body = r.body;
-  } else if (['pending', 'transferring', 'deleted'].includes(f.status) && f.in_r2) {
-    body = (await env.BUCKET.get('files/' + id, { range: { offset: from, length: to - from + 1 } }))?.body;
-  }
-  if (!body) fail(404, 'Dosya artık saklanmıyor.');
+  const stored = f.drive_id && (f.status === 'approved' || (['pending', 'transferring', 'deleted'].includes(f.status) && f.in_waiting));
+  if (!stored) fail(404, 'Dosya artık saklanmıyor.');
+  const r = await drive.api(env, `/drive/v3/files/${f.drive_id}?alt=media`, range ? { headers: { range: `bytes=${from}-${to}` } } : {});
+  if (r.status === 404) fail(404, "Dosya Drive'da bulunamadı. Doğrudan Drive'dan silinmiş olabilir.");
+  if (!r.ok) fail(502, 'Dosya Drive\'dan açılamadı.');
+  const body = r.body;
   const inline = !download && INLINE.test(f.mime);
   return new Response(body, {
     status: range ? 206 : 200,
@@ -190,30 +196,22 @@ async function content(env, user, req, id, download) {
 
 /* ---------- onay ---------- */
 async function approve(env, user, id) {
-  let f = await fileFor(env, user, id);
+  const f = await fileFor(env, user, id);
   if (f.status === 'approved') return json({ done: true });
   if (!['pending', 'transferring'].includes(f.status)) fail(409, 'Bu dosya artık onay beklemiyor.');
-  if (!f.drive_session) {
-    const when = new Date(f.created_at).toISOString().slice(0, 10);
-    const session = await drive.openSession(env, f, f.unit_name, [f.note, `Yükleyen: ${f.user_name} (${f.unit_name}), ${when}`, `Onaylayan: ${user.name}`].filter(Boolean).join('\n'));
-    // Aynı anda iki sekmeden onaylanırsa ilk oturum geçerli kalır.
-    await env.DB.prepare("UPDATE files SET status='transferring', drive_session=?, drive_offset=0, decided_by=?, decided_at=? WHERE id=? AND drive_session IS NULL AND status IN ('pending','transferring')")
-      .bind(session, user.id, Date.now(), id).run();
-    return json({ done: false, progress: 0 });
+  if (f.status === 'pending') { // claim it, so that a delete or reject cannot slip in during the move
+    const c = await env.DB.prepare("UPDATE files SET status='transferring' WHERE id=? AND status='pending'").bind(id).run();
+    if (!c.meta.changes) fail(409, 'Dosyanın durumu değişmiş. Sayfayı yenileyin.');
   }
-  const p = await drive.pushChunk(env, f);
-  if (p.lost) { // oturum adresi ölmüş: baştan
-    await env.DB.prepare('UPDATE files SET drive_session=NULL, drive_offset=0 WHERE id=?').bind(id).run();
-    return json({ done: false, progress: 0 });
+  try {
+    await drive.archive(env, f, f.unit_name, describe(f, `Onaylayan: ${user.name}`));
+  } catch (e) {
+    await env.DB.prepare("UPDATE files SET status='pending' WHERE id=? AND status='transferring'").bind(id).run();
+    throw e;
   }
-  if (!p.done) {
-    await env.DB.prepare('UPDATE files SET drive_offset=? WHERE id=?').bind(p.offset, id).run();
-    return json({ done: false, progress: p.offset / f.size });
-  }
-  const won = await env.DB.prepare("UPDATE files SET status='approved', drive_id=?, drive_session=NULL, in_r2=0 WHERE id=? AND status='transferring'").bind(p.driveId, id).run();
+  const won = await env.DB.prepare("UPDATE files SET status='approved', in_waiting=0, decided_by=?, decided_at=? WHERE id=? AND status IN ('pending','transferring')").bind(user.id, Date.now(), id).run();
   if (won.meta.changes) {
     await log(env, user, 'onayladı', { file: f }).run();
-    await env.BUCKET.delete('files/' + id);
     if (f.replaces_id) {
       const old = await env.DB.prepare(`${FILE_SELECT} WHERE f.id=?`).bind(f.replaces_id).first();
       if (old && ['pending', 'approved'].includes(old.status)) {
@@ -227,11 +225,28 @@ async function approve(env, user, id) {
 
 async function reject(env, user, id, reason) {
   const f = await fileFor(env, user, id);
-  const r = await env.DB.prepare("UPDATE files SET status='rejected', reject_reason=?, decided_by=?, decided_at=?, in_r2=0, has_thumb=0 WHERE id=? AND status='pending'").bind(text(reason, 300), user.id, Date.now(), id).run();
+  const r = await env.DB.prepare("UPDATE files SET status='rejected', reject_reason=?, decided_by=?, decided_at=?, has_thumb=0 WHERE id=? AND status='pending'").bind(text(reason, 300), user.id, Date.now(), id).run();
   if (!r.meta.changes) fail(409, 'Bu dosya artık onay beklemiyor.');
-  await env.BUCKET.delete(['files/' + id, 'thumbs/' + id]);
-  await log(env, user, 'geri çevirdi', { file: f, detail: f.name + (reason ? `: ${text(reason, 300)}` : '') }).run();
+  await env.DB.batch([
+    env.DB.prepare('DELETE FROM thumbs WHERE file_id=?').bind(id),
+    log(env, user, 'geri çevirdi', { file: f, detail: f.name + (reason ? `: ${text(reason, 300)}` : '') }),
+  ]);
+  // The decision stands even if Drive is unreachable; the scheduled run retries while in_waiting=1.
+  await discard(env, f).catch((e) => console.error('discard', f.id, e.message));
   return json({ ok: true });
+}
+
+/** Sends whatever a dead record left in "Bekleyen" to the Drive trash. */
+async function discard(env, f) {
+  let driveId = f.drive_id;
+  if (!driveId) {
+    const p = f.drive_session ? await drive.sessionStatus(f.drive_session, f.size) : { lost: true };
+    if (p.done) driveId = p.driveId;
+    else if (p.lost) driveId = f.drive_parent ? await drive.findUpload(env, f) : null;
+    else await drive.cancelSession(f.drive_session);
+  }
+  if (driveId) await drive.setTrashed(env, driveId, true);
+  await env.DB.prepare('UPDATE files SET in_waiting=0, drive_session=NULL WHERE id=?').bind(f.id).run();
 }
 
 /* ---------- silme ---------- */
@@ -239,19 +254,24 @@ function canDelete(user, f) {
   return ['pending', 'approved'].includes(f.status) && (user.role === 'admin' || f.user_id === user.id);
 }
 async function trash(env, user, f, why = '') {
-  if (f.drive_id) await drive.setTrashed(env, f.drive_id, true);
+  // Database first: a file that an approval has just claimed must not be trashed under its feet.
   const r = await env.DB.prepare("UPDATE files SET status='deleted', deleted_at=?, deleted_by=? WHERE id=? AND status=?").bind(Date.now(), user.id, f.id, f.status).run();
   if (!r.meta.changes) fail(409, 'Dosyanın durumu değişmiş. Sayfayı yenileyin.');
+  try {
+    if (f.drive_id) await drive.setTrashed(env, f.drive_id, true);
+  } catch (e) {
+    await env.DB.prepare("UPDATE files SET status=?, deleted_at=NULL, deleted_by=NULL WHERE id=? AND status='deleted'").bind(f.status, f.id).run();
+    throw e;
+  }
   await log(env, user, 'sildi', { file: f, detail: f.name + (why ? ` (${why})` : '') }).run();
 }
 async function restore(env, user, id) {
   const f = await fileFor(env, user, id);
   if (f.status !== 'deleted') fail(409, 'Bu dosya çöp kutusunda değil.');
-  if (f.drive_id) {
-    if (!await drive.setTrashed(env, f.drive_id, false)) fail(410, 'Dosya Drive çöp kutusundan kalıcı silinmiş, geri alınamıyor.');
-  } else if (!f.in_r2) fail(410, 'Dosyanın süresi dolmuş, geri alınamıyor.');
+  if (!f.drive_id) fail(410, 'Dosyanın süresi dolmuş, geri alınamıyor.');
+  if (!await drive.setTrashed(env, f.drive_id, false)) fail(410, 'Dosya Drive çöp kutusundan kalıcı silinmiş, geri alınamıyor.');
   await env.DB.batch([
-    env.DB.prepare("UPDATE files SET status=?, deleted_at=NULL, deleted_by=NULL WHERE id=? AND status='deleted'").bind(f.drive_id ? 'approved' : 'pending', id),
+    env.DB.prepare("UPDATE files SET status=?, deleted_at=NULL, deleted_by=NULL WHERE id=? AND status='deleted'").bind(f.in_waiting ? 'pending' : 'approved', id),
     log(env, user, 'geri aldı', { file: f }),
   ]);
   return json({ ok: true });
@@ -302,7 +322,7 @@ async function admin(env, me, req, url, path, b) {
   let x;
   if (m === 'GET' && path === '/overview') {
     const w = await env.DB.prepare("SELECT COUNT(*) n FROM files WHERE status IN ('pending','transferring')").first();
-    const s = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_r2=1').first();
+    const s = await env.DB.prepare('SELECT COALESCE(SUM(size),0) used FROM files WHERE in_waiting=1').first();
     return json({ waiting: w.n, used: s.used, limit: +env.MAX_WAITING_MB * 1048576, google: await drive.getSetting(env, 'google_email'), summary: await summary(env) });
   }
   if (m === 'POST' && path === '/summary/ack') { await drive.setSetting(env, 'summary_ack', String(Math.min(+b.until || 0, Date.now()))); return json({ ok: true }); }
@@ -415,24 +435,28 @@ async function route(req, env, url) {
   }
   if (path === '/files') {
     if (m === 'GET') return listFiles(env, me, url.searchParams);
-    if (m === 'POST') return initUpload(env, me, b);
+    if (m === 'POST') return initUpload(env, me, url, b);
   }
-  if ((x = /^\/files\/([\w-]{36})(?:\/(\w+))?(?:\/(\d+))?$/.exec(path))) {
-    const [, id, act, n] = x;
-    if (m === 'PUT' && act === 'parts') return putPart(env, me, req, id, +n);
+  if ((x = /^\/files\/([\w-]{36})(?:\/(\w+))?$/.exec(path))) {
+    const [, id, act] = x;
+    if (m === 'POST' && act === 'progress') return json(await resumeState(env, url.origin, await own(env, me, id)));
     if (m === 'PUT' && act === 'thumb') {
       await own(env, me, id);
       if (!(+req.headers.get('content-length') <= 200000)) fail(413, 'Önizleme çok büyük.');
-      await env.BUCKET.put('thumbs/' + id, req.body, { httpMetadata: { contentType: 'image/jpeg' } });
-      await env.DB.prepare('UPDATE files SET has_thumb=1 WHERE id=?').bind(id).run();
+      const data = await req.arrayBuffer();
+      if (data.byteLength > 200000) fail(413, 'Önizleme çok büyük.');
+      await env.DB.batch([
+        env.DB.prepare('INSERT INTO thumbs(file_id,data) VALUES(?1,?2) ON CONFLICT(file_id) DO UPDATE SET data=?2').bind(id, data),
+        env.DB.prepare('UPDATE files SET has_thumb=1 WHERE id=?').bind(id),
+      ]);
       return json({ ok: true });
     }
     if (m === 'POST' && act === 'complete') return complete(env, me, id);
     if (m === 'GET' && act === 'content') return content(env, me, req, id, url.searchParams.has('download'));
     if (m === 'GET' && act === 'thumb') {
       await fileFor(env, me, id);
-      const o = await env.BUCKET.get('thumbs/' + id) || fail(404, 'Önizleme yok.');
-      return new Response(o.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-content-type-options': 'nosniff' } });
+      const o = await env.DB.prepare('SELECT data FROM thumbs WHERE file_id=?').bind(id).first() || fail(404, 'Önizleme yok.');
+      return new Response(new Uint8Array(o.data), { headers: { 'content-type': 'image/jpeg', 'cache-control': 'private, max-age=604800', 'x-content-type-options': 'nosniff' } });
     }
     if (m === 'DELETE' && !act) {
       const f = await fileFor(env, me, id);
@@ -444,19 +468,23 @@ async function route(req, env, url) {
   return fail(404, 'Bulunamadı.');
 }
 
-/** Her gece: süresi dolan bekleyenleri ve yarım yüklemeleri temizler. */
-async function nightly(env) {
+/** Zamanlanmış: süresi dolan bekleyenleri ve yarım yüklemeleri Drive çöpüne taşır. */
+async function cleanup(env) {
   const now = Date.now();
-  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_r2=1 AND
-    ((status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?)) LIMIT 150`).bind(now - keepMs(env), now - 5 * DAY).all();
+  // Small batch: the free plan limits subrequests and queries per run; the rest follows next hour.
+  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_waiting=1 AND
+    (status IN ('rejected','expired') OR (status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?))
+    ORDER BY RANDOM() LIMIT 10`).bind(now - keepMs(env), now - 5 * DAY).all();
   for (const f of results) {
-    if (f.status === 'uploading') await env.BUCKET.resumeMultipartUpload('files/' + f.id, f.upload_id).abort().catch(() => {});
-    await env.BUCKET.delete(['files/' + f.id, 'thumbs/' + f.id]);
-    await env.DB.batch([
-      env.DB.prepare("UPDATE files SET in_r2=0, has_thumb=0, status='expired' WHERE id=?").bind(f.id),
-      env.DB.prepare('DELETE FROM parts WHERE file_id=?').bind(f.id),
-      ...(f.status === 'pending' ? [log(env, null, 'süresi doldu', { file: f, detail: `${f.name}: ${env.KEEP_DAYS} gün onaylanmadı` })] : []),
-    ]);
+    if (['pending', 'deleted', 'uploading'].includes(f.status)) {
+      const c = await env.DB.prepare("UPDATE files SET status='expired', has_thumb=0 WHERE id=? AND status=?").bind(f.id, f.status).run();
+      if (!c.meta.changes) continue;
+      await env.DB.batch([
+        env.DB.prepare('DELETE FROM thumbs WHERE file_id=?').bind(f.id),
+        ...(f.status === 'pending' ? [log(env, null, 'süresi doldu', { file: f, detail: `${f.name}: ${env.KEEP_DAYS} gün onaylanmadı` })] : []),
+      ]);
+    }
+    await discard(env, f).catch((e) => console.error('discard', f.id, e.message));
   }
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now),
@@ -474,5 +502,5 @@ export default {
       return json({ error: 'Beklenmeyen bir hata oldu. Tekrar deneyin.' }, 500);
     }
   },
-  async scheduled(_, env) { await nightly(env); },
+  async scheduled(_, env) { await cleanup(env); },
 };

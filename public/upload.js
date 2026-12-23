@@ -1,6 +1,7 @@
 import { call, choose, h, hex, when } from './lib.js';
 
-const PART = 5 * 1024 * 1024;
+const PART = 5 * 1024 * 1024; // block size of the fingerprint
+const CHUNK = 8 * 1024 * 1024; // Drive requires a multiple of 256 KiB
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Parça parça özet: büyük video belleğe bütün olarak alınmaz. */
@@ -56,19 +57,29 @@ export class Uploader {
       const pick = await this.#duplicate(i, e.duplicate); if (pick === 'skip') { i.state = 'skipped'; return; }
       up = await this.#again(i, () => call('/files', { body: { ...body, duplicate: pick } }));
     }
-    const count = Math.ceil(file.size / PART), have = new Set(up.have); let sent = have.size;
-    i.progress = sent / count; this.#draw();
-    const todo = Array.from({ length: count }, (_, k) => k + 1).filter((n) => !have.has(n));
-    const worker = async () => {
-      for (let n; (n = todo.shift());) {
-        await this.#again(i, () => call(`/files/${up.id}/parts/${n}`, { method: 'PUT', raw: true, body: file.slice((n - 1) * PART, n * PART) }));
-        i.progress = ++sent / count; this.#draw();
-      }
-    };
-    await Promise.all([worker(), worker()]);
+    await this.#send(i, up);
     const t = await makeThumb(file); if (t) await call(`/files/${up.id}/thumb`, { method: 'PUT', raw: true, body: t }).catch(() => {});
     await this.#again(i, () => call(`/files/${up.id}/complete`, { body: {} }));
     i.progress = 1; i.state = 'done';
+  }
+  /** Sends the bytes straight to Google Drive. After any doubt the server is asked where the upload stands. */
+  async #send(i, up) {
+    const { file } = i; let { url, offset, done } = up, stuck = 0;
+    while (!done) {
+      i.progress = offset / file.size; this.#draw();
+      const end = Math.min(file.size, offset + CHUNK);
+      let r = null;
+      try { r = await fetch(url, { method: 'PUT', headers: { 'content-range': `bytes ${offset}-${end - 1}/${file.size}` }, body: file.slice(offset, end) }); } catch { /* connection lost */ }
+      if (r?.ok) return;
+      const m = r?.status === 308 && /-(\d+)$/.exec(r.headers.get('range') || '');
+      if (m && +m[1] + 1 > offset) { offset = +m[1] + 1; stuck = 0; i.state = 'send'; continue; }
+      if (stuck) { i.state = 'offline'; this.#draw(); await sleep(Math.min(15000, 1000 * 2 ** (stuck - 1))); }
+      const p = await this.#again(i, () => call(`/files/${up.id}/progress`, { body: {} }));
+      i.state = 'send';
+      stuck = p.done || p.offset > offset ? 0 : stuck + 1;
+      if (stuck > 8) throw new Error("Dosya Google Drive'a gönderilemiyor. Bağlantıyı kontrol edip tekrar deneyin.");
+      ({ url, offset, done } = p);
+    }
   }
   async #duplicate(i, d) {
     if (this.#dupAll && !(this.#dupAll === 'replace' && !d.canReplace)) return this.#dupAll;
