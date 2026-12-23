@@ -86,7 +86,11 @@ async function start() {
     return (await call('/setup')).needed ? setupPage() : loginPage();
   }
   // Someone else signing in on the same page (expired session) must not inherit cached screens or the upload queue
-  if (signedIn && signedIn !== r.user.id) { history.replaceState(null, '', '/'); return location.reload(); }
+  if (signedIn && signedIn !== r.user.id) {
+    // empty first: a "leave page?" prompt would let the previous person's uploads carry on under the new account
+    uploader.clear(); approving = null;
+    history.replaceState(null, '', '/'); return location.reload();
+  }
   signedIn = r.user.id;
   S.me = r.user; S.units = r.units; S.today = r.today;
   if (S.me.mustChange) return gate('Yeni şifre belirleyin', 'İlk girişte size verilen şifreyi değiştirin.', passwordForm(start));
