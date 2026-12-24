@@ -122,17 +122,21 @@ try {
     await page.locator('main .item').first().click(); await inDialog('Birimi kapat').click(); await toast('açık hesap var'); await inDialog('Vazgeç').click();
   });
 
-  await t('görev listesi: hazır görevler, sırayı değiştirme, ad yazma, çıkarma', async () => {
-    await manage('Görev listesi'); await head('Görev listesi');
-    await btn('19 hazır görevi ekle').click(); await seen('19. Şube Basın Yayın Başkanı');
+  await t('kişiler: ekle, sırayı değiştir, çıkar; iki ad veya aynı ad reddedilir', async () => {
+    await manage('Kişiler'); await head('Kişiler'); await seen('Henüz kişi yok.');
+    const add = async (name, title = '') => { await btn('Kişi ekle').click(); await field('Ad soyad (tek kişi)', name, dialog()); await field('Görev (isteğe bağlı)', title, dialog()); await inDialog('Kaydet').click(); };
+    await add('Uydurma Bir', 'Şube Başkanı'); await seen('Uydurma Bir');
+    await add('Uydurma İki', 'Şube Eğitim Başkanı'); await seen('Uydurma İki');
+    await add('İsmail, Latif'); await toast('tek kişi'); await inDialog('Vazgeç').click();
+    await add('uydurma bir'); await toast('zaten var'); await inDialog('Vazgeç').click();
     const first = page.locator('main .item').first();
-    await first.click(); await field('Ad soyad (boş olabilir)', 'Uydurma Bir', dialog()); await inDialog('Kaydet').click(); await seen('Uydurma Bir');
-    await first.click(); await inDialog('Aşağı taşı').click(); await seen('2. Şube Başkanı');
-    await page.locator('main .item').nth(1).click(); await inDialog('Yukarı taşı').click(); await seen('1. Şube Başkanı');
-    await first.click(); await inDialog('Listeden çıkar').click(); await inDialog('Vazgeç').click(); await inDialog('Vazgeç').click();
-    await page.locator('main .item').last().click(); await inDialog('Listeden çıkar').click(); await inDialog('Listeden çıkar').click(); await page.getByText('19. Şube').waitFor({ state: 'detached' });
-    await btn('Görev ekle').click(); await field('Görev', 'Şube Sekreter Yardımcısı', dialog()); await once('**/api/admin/roster', reply(500, { error: 'Kaydedilemedi' }), 'POST');
-    await inDialog('Kaydet').click(); await toast('Kaydedilemedi'); await inDialog('Kaydet').click(); await seen('19. Şube Sekreter Yardımcısı');
+    await first.click(); await inDialog('Aşağı taşı').click(); await page.locator('main .item').nth(1).filter({ hasText: 'Uydurma Bir' }).waitFor();
+    await page.locator('main .item').nth(1).click(); await inDialog('Yukarı taşı').click(); await page.locator('main .item').first().filter({ hasText: 'Uydurma Bir' }).waitFor();
+    await add('Uydurma Üç'); await seen('Uydurma Üç');
+    await page.locator('main .item').last().click(); await inDialog('Listeden çıkar').click(); await inDialog('Vazgeç').click(); await inDialog('Vazgeç').click();
+    await page.locator('main .item').last().click(); await inDialog('Listeden çıkar').click(); await inDialog('Listeden çıkar').click(); await page.getByText('Uydurma Üç').waitFor({ state: 'detached' });
+    await once('**/api/admin/roster', reply(500, { error: 'Kaydedilemedi' }), 'POST');
+    await add('Uydurma Dört'); await toast('Kaydedilemedi'); await inDialog('Kaydet').click(); await seen('Uydurma Dört');
   });
 
   await t('rapor logosu: büyük dosya reddedilir; yükle ve kaldır', async () => {
@@ -292,11 +296,13 @@ try {
 
   /* ---------- toplantılar ---------- */
   const next = async () => { await page.waitForTimeout(550); await page.locator('button.next').click(); };
-  const step = (k) => seen(`${k}. adım / 4`);
+  const step = (k) => seen(`${k}. adım / 3`);
   const back = async () => { await page.waitForTimeout(550); await btn('Geri dön').click(); }; // two moves within 0.5 s count as a double tap
-  const opt = (group, name) => page.getByRole('group', { name: group }).getByRole('button', { name, exact: true }).click();
+  const card = (n) => page.locator('section.card', { has: page.getByRole('heading', { name: `${n}. karar`, exact: true }) });
+  const opt = (group, name, scope = page) => scope.getByRole('group', { name: group }).getByRole('button', { name, exact: true }).click();
+  const unfold = (label, n = 1) => card(n).locator('summary', { hasText: label }).click();
   const minute = (agenda) => db.prepare('SELECT * FROM minutes WHERE agenda LIKE ?').get(`%${agenda}%`);
-  await t('tutanak: dört adım, taslak saklanır, kararlar düzenlenir, onaya gider', async () => {
+  await t('tutanak: üç adım, taslak saklanır, kararlar aynı ekranda, onaya gider', async () => {
     await as('ali'); await tile('Tutanak yaz'); await step(1);
     const date = page.getByLabel('Toplantı tarihi');
     await date.fill(''); await next(); await toast('Toplantı tarihini seçin.');
@@ -304,26 +310,25 @@ try {
     await date.fill('2026-01-15'); await field('Katılanlar (her satıra bir kişi)', 'Ayşe\nFatma'); await next(); await step(2);
     await page.getByLabel(/^Gündem/).fill('Ali gündemi\nİkinci madde'); await field('Notlar', 'Gizli not');
     await page.reload(); await step(2); assert.match(await page.getByLabel(/^Gündem/).inputValue(), /Ali gündemi/);
-    await next(); await step(3);
+    await unfold('Son tarih');
     await opt('Ne zamana kadar?', '1 hafta'); await seen('Son tarih: 22 Ocak 2026');
     await opt('Ne zamana kadar?', '1 ay'); await seen('Son tarih: 15 Şubat 2026');
     await opt('Ne zamana kadar?', 'Tarih seç'); await page.getByLabel('Son tarih', { exact: true }).fill('2026-03-01'); await opt('Ne zamana kadar?', 'Tarih yok');
     await opt('Ne zamana kadar?', '2 hafta');
-    await opt('Kim yapacak?', 'Ayşe'); await opt('Kim yapacak?', 'Fatma'); await opt('Kim yapacak?', 'Fatma');
+    await unfold('Kim yapacak'); await opt('Kim yapacak?', 'Ayşe'); await opt('Kim yapacak?', 'Fatma'); await opt('Kim yapacak?', 'Fatma');
     await opt('Kim yapacak?', 'Başka kişi'); await field('Sorumlu', 'Hasan, Hüseyin');
     await next(); await toast('Karar metnini yazın.');
     await btn('Bir karar daha ekle').click(); await toast('Karar metnini yazın.');
     await page.getByLabel('1. karar').fill('Halı: yıkanacak');
-    await page.getByRole('group', { name: 'Hangi birim?' }).getByRole('button').nth(1).click();
-    await btn('Bir karar daha ekle').click(); await page.getByLabel('2. karar').fill('Silinecek karar'); await page.getByLabel('Bu karar yapıldı').check();
-    await btn('Bir karar daha ekle').click(); await page.locator('.item', { hasText: '2. Silinecek karar' }).click();
-    await btn('Kararı sil').click(); await inDialog('Vazgeç').click(); await btn('Kararı sil').click(); await inDialog('Kararı sil').click();
+    await unfold('Birim'); await card(1).getByRole('group', { name: 'Hangi birim?' }).getByRole('button').nth(1).click();
+    await btn('Bir karar daha ekle').click(); await page.getByLabel('2. karar').fill('Silinecek karar'); await card(2).getByLabel('Bu karar yapıldı').check();
+    await btn('Kararı sil', card(2)).click(); await inDialog('Vazgeç').click(); await btn('Kararı sil', card(2)).click(); await inDialog('Kararı sil').click(); await card(2).waitFor({ state: 'detached' });
     // switching "other person" off drops the typed names
-    await opt('Kim yapacak?', 'Başka kişi'); await page.getByLabel('Sorumlu', { exact: true }).waitFor({ state: 'detached' }); await opt('Kim yapacak?', 'Başka kişi'); assert.equal(await page.getByLabel('Sorumlu', { exact: true }).inputValue(), ''); await field('Sorumlu', 'Hasan, Hüseyin');
-    await next(); await step(4); await seen('Kararlar (1)'); await seen('Ayşe, Hasan, Hüseyin');
-    await page.getByRole('button', { name: 'Gündem: değiştir' }).click(); await step(2); await page.getByLabel(/^Gündem/).fill('Ali gündemi\nÜçüncü'); await next(); await step(4);
-    await page.getByRole('button', { name: '1. kararı değiştir' }).click(); await step(3); await back(); await step(4);
-    await page.goBack(); await step(3); await page.goForward(); await step(4);
+    await unfold('Kim yapacak'); await opt('Kim yapacak?', 'Başka kişi'); await page.getByLabel('Sorumlu', { exact: true }).waitFor({ state: 'detached' }); await opt('Kim yapacak?', 'Başka kişi'); assert.equal(await page.getByLabel('Sorumlu', { exact: true }).inputValue(), ''); await field('Sorumlu', 'Hasan, Hüseyin');
+    await next(); await step(3); await seen('Kararlar (1)'); await seen('Ayşe, Hasan, Hüseyin');
+    await page.getByRole('button', { name: 'Gündem: değiştir' }).click(); await step(2); await page.getByLabel(/^Gündem/).fill('Ali gündemi\nÜçüncü'); await next(); await step(3);
+    await page.getByRole('button', { name: '1. kararı değiştir' }).click(); await step(2); await back(); await step(3);
+    await page.goBack(); await step(2); await page.goForward(); await step(3);
     await btn('Onaya gönder').click(); await toast('Tutanak onaya gönderildi.'); await head('toplantısı'); await seen('Yönetici onaylayınca yayınlanır.');
     assert.equal(minute('Ali gündemi').status, 'pending');
   });
@@ -346,7 +351,7 @@ try {
     await btn('Geri çevir').click(); await inDialog('Vazgeç').click(); await btn('Geri çevir').click(); await field('Sebep', 'Eksik kalmış', dialog()); await inDialog('Geri çevir').click(); await toast('Tutanak geri çevrildi.'); await seen('Geri çevirme sebebi');
     await as('ali'); await tile('Arşiv'); await line('Tutanaklar'); await page.locator('.item', { hasText: 'Ali gündemi' }).click(); await seen('Eksik kalmış');
     await btn('Düzelt ve yeniden gönder').click(); await step(1); await seen('Geri çevirme sebebi: Eksik kalmış');
-    await next(); await next(); await next(); await step(4); await btn('Onaya gönder').click(); await toast('onaya gönderildi'); await head('toplantısı');
+    await next(); await next(); await step(3); await btn('Onaya gönder').click(); await toast('onaya gönderildi'); await head('toplantısı');
     await as('yonetici'); await tile('Arşiv'); await line('Tutanaklar'); await seen('1 tutanak onayınızı bekliyor');
     await page.locator('.item', { hasText: 'Ali gündemi' }).click();
     await once('**/approve', reply(409, { error: 'Bu arada değişmiş' }));
@@ -386,9 +391,9 @@ try {
     sql("UPDATE minutes SET rev='yine', notes='sunucudaki not' WHERE id=?", id);
     await page.reload(); await inDialog('Güncel halini aç').click(); await step(2);
     assert.equal(await page.getByLabel('Notlar').inputValue(), 'sunucudaki not');
-    await field('Notlar', 'son hali'); await next(); await next(); await step(4);
+    await field('Notlar', 'son hali'); await next(); await step(3);
     sql("UPDATE minutes SET rev='ucuncu' WHERE id=?", id);
-    await btn('Kaydet').click(); await toast('Tutanak bu arada değişmiş'); await inDialog('Taslağımı kullan').click(); await step(4);
+    await btn('Kaydet').click(); await toast('Tutanak bu arada değişmiş'); await inDialog('Taslağımı kullan').click(); await step(3);
     await btn('Kaydet').click(); await toast('Kaydedildi.'); await head('toplantısı'); await seen('son hali');
   });
 
@@ -397,16 +402,18 @@ try {
     await seen('Yoklama'); await page.getByRole('button', { name: 'Uydurma Bir: geldi' }).click(); await seen('1 geldi');
     await page.getByRole('button', { name: 'Uydurma Bir: gelmedi' }).click(); await seen('1 gelmedi'); await page.getByRole('button', { name: 'Uydurma Bir: gelmedi' }).click();
     await page.getByRole('button', { name: 'Uydurma Bir: geldi' }).click();
-    await page.getByRole('button', { name: 'Şube Eğitim Başkanı: gelmedi' }).click();
+    await page.getByRole('button', { name: 'Uydurma İki: gelmedi' }).click();
     await field('Rıdvan Dersi (isteğe bağlı)', 'Sabır'); await field('Misafirler (isteğe bağlı, her satıra bir kişi)', 'Misafir Kişi');
-    await next(); await page.getByLabel(/gündem/).fill('Kurul gündemi'); await next(); await step(3);
-    await page.getByLabel('1. karar').fill('Kurul kararı'); await opt('Kim yapacak?', 'ŞYK'); await opt('Kim yapacak?', 'Uydurma Bir'); await next(); await step(4);
-    await seen('Geldi (1): Uydurma Bir'); await seen('Gelmedi (1): Şube Eğitim Başkanı');
+    await next(); await step(2); await page.getByLabel(/gündem/).fill('Kurul gündemi');
+    await page.getByLabel('1. karar').fill('Kurul kararı'); await unfold('Kim yapacak'); await opt('Kim yapacak?', 'ŞYK'); await opt('Kim yapacak?', 'Uydurma Bir');
+    // everybody on the list can be chosen, also those who were absent
+    await card(1).getByRole('button', { name: 'Uydurma Dört', exact: true }).waitFor(); await next(); await step(3);
+    await seen('Geldi (1): Uydurma Bir'); await seen('Gelmedi (1): Uydurma İki');
     // the first answer is lost: sending again finds the minute on the server and carries on editing it
     await once('**/api/minutes', async (r) => { await r.fetch(); await r.abort(); }, 'POST');
     await btn('Onaya gönder').click(); await toast('İnternet bağlantısı yok');
     await btn('Onaya gönder').click(); await toast('daha önce gönderilmiş'); await inDialog('Taslağımı kullan').click(); await head('Tutanağı düzenle'); await step(1);
-    await next(); await next(); await next(); await btn('Onaya gönder').click(); await toast('onaya gönderildi'); await head('toplantısı');
+    await next(); await next(); await btn('Onaya gönder').click(); await toast('onaya gönderildi'); await head('toplantısı');
     assert.equal(count("minutes WHERE agenda='Kurul gündemi'"), 1);
     await btn('Onayla').click(); await toast('onaylandı'); await seen('Rıdvan Dersi'); await seen('Misafirler');
     assert.match(await page.locator('.print').textContent(), /ŞYK TOPLANTI RAPORU.*|Misafir Kişi/);
@@ -414,11 +421,11 @@ try {
 
   await t('tutanak: görev listesi alınamazsa veya boşsa söylenir', async () => {
     await home(); await once('**/api/admin/roster', reply(500, { error: 'x' }));
-    await tile('Tutanak yaz'); await seen('Görev listesi alınamadı.'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
+    await tile('Tutanak yaz'); await seen('Kişi listesi alınamadı.'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
     await home(); await once('**/api/admin/roster', reply(200, { rows: [] }));
-    await tile('Tutanak yaz'); await seen('Görev listesi boş.'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
+    await tile('Tutanak yaz'); await seen('Kişi listesi boş.'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
     await home(); await once('**/api/admin/roster', reply(200, { rows: [] }));
-    await tile('Tutanak yaz'); await seen('Görev listesi boş.');
+    await tile('Tutanak yaz'); await seen('Kişi listesi boş.');
     // a new minute always follows today's list; switching to a unit hides the board fields
     await page.reload(); await seen('✓ geldi, − gelmedi');
     await page.getByRole('group', { name: 'Birim' }).getByRole('button').nth(1).click(); await page.getByText('Rıdvan Dersi').waitFor({ state: 'detached' });
@@ -426,7 +433,7 @@ try {
     // a saved ŞYK minute keeps its own (here empty) list until the admin adds today's
     sql("UPDATE minutes SET attendance='' WHERE agenda='Kurul gündemi'");
     await home(); await tile('Arşiv'); await line('Tutanaklar'); await page.locator('.item', { hasText: 'Kurul gündemi' }).click(); await btn('Düzenle').click();
-    await btn('Görev listesini ekle').click(); await seen('19 boş'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
+    await btn('Kişi listesini ekle').click(); await seen('3 boş'); await btn('Taslağı sil').click(); await inDialog('Taslağı sil').click();
   });
 
   await t('tutanak: yönetici siler', async () => {
@@ -447,7 +454,7 @@ try {
   });
 
   await t('oturum kapanmışsa: gönderimde taslak korunur, ekran açarken girişe dönülür', async () => {
-    await as('ali'); await tile('Tutanak yaz'); await next(); await page.getByLabel(/^Gündem/).fill('oturumsuz'); await next(); await next(); await step(4);
+    await as('ali'); await tile('Tutanak yaz'); await next(); await page.getByLabel(/^Gündem/).fill('oturumsuz'); await next(); await step(3);
     sql('DELETE FROM sessions');
     await btn('Onaya gönder').click(); await toast('Oturumunuz kapanmış');
     await page.locator('.bar .pill', { hasText: 'Ana sayfa' }).click(); await head('Emanet');

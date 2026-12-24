@@ -9,8 +9,9 @@ Ana sayfadaki **Tutanak yaz**, **Kararlar** ve **Arşiv** düğmeleri. Alt sekme
 - Yazarken taslak telefonda saklanır.
 - Tutanak yönetici onaylayınca yayınlanır. Yönetici sebep yazarak geri çevirebilir; yazan düzeltip yeniden gönderir.
 - "Kararlar": onaylanmış tutanakların kararları, aramalı. "Açık" ve "Yapılan" süzgeçleri var; gecikenler vurgulanır.
-- ŞYK tutanağında ayrıca: "Rıdvan Dersi" (isteğe bağlı) ve görev listesinden yoklama (✓ geldi, − gelmedi, boş). Liste tutanağa kopyalanır; liste sonradan değişse de eski rapor değişmez.
-- Görev listesi ve rapor logosu (PNG/JPEG, en fazla 300 KB): "Rapor ve yönetim" altında, yalnız yönetici. Depoda hazır isim veya logo yoktur.
+- ŞYK tutanağında ayrıca: "Rıdvan Dersi" (isteğe bağlı) ve kişi listesinden yoklama (✓ geldi, − gelmedi, boş). Liste tutanağa kopyalanır; liste sonradan değişse de eski rapor değişmez.
+- Kişiler (yoklama listesi) ve rapor logosu (PNG/JPEG, en fazla 300 KB): "Rapor ve yönetim" altında, yalnız yönetici. Listede her satır bir kişidir: ad zorunlu, aynı ad iki kez yazılamaz, görev isteğe bağlı.
+- Gündem, notlar ve kararlar tek adımda yazılır; "Kim yapacak" listedeki bütün kişileri gösterir. Depoda hazır isim veya logo yoktur.
 - Bir karara birden çok sorumlu seçilebilir. Karar "Başlık: açıklama" diye yazılırsa raporda başlık kalın çıkar.
 - PDF: tutanak ekranında "PDF / Yazdır"; telefonun yazdırma ekranından PDF olarak kaydedilir.
 

@@ -107,6 +107,8 @@ details{border-radius:18px;background:var(--fill);padding:0 16px}
 summary{display:flex;align-items:center;gap:12px;min-height:60px;font-weight:750;cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
 details[open] summary>.ic:last-child{transform:rotate(45deg)}
 details>.stack{padding-bottom:16px}
+.link.bad{color:var(--red)}
+.fold summary .label{flex:none;color:var(--soft);font-weight:650}.fold summary .grow{text-align:right;overflow-wrap:anywhere}
 
 /* lists, cards, status */
 .list{background:var(--card);border:1px solid var(--line);border-radius:20px;overflow:hidden}

@@ -345,8 +345,8 @@ async function managePage() {
   return [h('h1', {}, 'Rapor ve yönetim'),
     row('file', 'Birim raporu', () => go('report'), { sub: 'Aylara göre dosya sayısı', cls: 'big' }),
     row('user', 'Kullanıcılar', () => go('users'), { sub: 'Hesaplar ve şifreler', cls: 'big' }),
-    row('sliders', 'Birimler', () => go('units'), { cls: 'big' }),
-    row('done', 'Görev listesi', () => go('roster'), { sub: 'ŞYK yoklaması ve raporu', cls: 'big' }),
+    row('sliders', 'Birimler', () => go('units'), { sub: 'Birim ekle, düzenle', cls: 'big' }),
+    row('done', 'Kişiler', () => go('roster'), { sub: 'Yoklama listesi: ekle, çıkar', cls: 'big' }),
     row('eye', 'Rapor logosu', () => go('logo'), { sub: 'Toplantı raporunun logosu', cls: 'big' }),
     row('folder', 'Çöp kutusu', () => go('trash'), { sub: 'Silinen dosyaları geri alın', cls: 'big' }),
     row('calendar', 'Kayıt defteri', () => go('log'), { sub: 'Kim ne yaptı', cls: 'big' }),
@@ -379,24 +379,22 @@ async function unitsPage() {
     u ? h('button', { class: 'btn bad', onclick: async () => { try { await call('/admin/units/' + u.id, { body: { name: u.name, active: !u.active } }); d.close(); go('units'); } catch (e) { toast(e.message); } } }, u.active ? 'Birimi kapat' : 'Birimi aç') : null, h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç')); };
   return [h('h1', {}, 'Birimler'), h('button', { class: 'btn main', onclick: () => edit() }, icon('plus'), 'Birim ekle'), h('div', { class: 'list' }, ...S.units.map((u) => h('button', { class: 'item', onclick: () => edit(u) }, h('div', { class: 'body name' }, u.name), u.active ? null : h('span', { class: 'tag bad' }, 'Kapalı'))))];
 }
-// The posts of the branch board, as the meeting report lists them. No names are built in.
-const POSTS = ['Başkanı', 'Teşkilatlanma Başkanı & Başkan Yrd.', 'Eğitim Başkanı', 'İrşad Başkanı', 'Dış İlişkiler Başkanı', 'Kurumsal İletişim Başkanı', 'İnsani Yardım ve Sosyal Hizmetler Başkanı', 'Kadınlar Teşkilatı Başkanı', 'Gençlik Teşkilatı Başkanı', 'Kadınlar Gençlik Teşkilatı Başkanı', 'Muhasebe Başkanı', 'Sekreteri', 'İdari İşler Başkanı', 'Hac-Umre ve Seyahat İşleri Başkanı', 'Genel Merkez Üyelik Başkanı', 'Cenaze Hizmetleri Başkanı', 'Ev Sohbetleri Başkanı', 'İhsan Sohbetleri Başkanı', 'Basın Yayın Başkanı'].map((p) => `Şube ${p}`);
 async function rosterPage() {
   const { rows } = await call('/admin/roster');
   const save = async (next) => { try { await call('/admin/roster', { body: { rows: next } }); go('roster'); return true; } catch (e) { toast(e.message); return false; } };
   const edit = (i) => {
     const r = rows[i] || { title: '', name: '' };
     const move = (by) => { const next = [...rows]; [next[i], next[i + by]] = [next[i + by], next[i]]; d.close(); save(next); };
-    const d = modal(h('h2', {}, rows[i] ? 'Görevi düzenle' : 'Görev ekle'), form([field('Görev', { name: 'title', required: true, maxlength: 80, value: r.title }), field('Ad soyad (boş olabilir)', { name: 'name', maxlength: 80, value: r.name })], 'Kaydet', async (v) => {
-      const next = [...rows]; next[i] = { title: v.title, name: v.name }; if (await save(next)) d.close();
+    const d = modal(h('h2', {}, rows[i] ? 'Kişiyi düzenle' : 'Kişi ekle'), form([field('Ad soyad (tek kişi)', { name: 'name', required: true, maxlength: 80, value: r.name }), field('Görev (isteğe bağlı)', { name: 'title', maxlength: 80, value: r.title })], 'Kaydet', async (v) => {
+      const next = [...rows]; next[i] = { title: v.title.trim(), name: v.name.trim() }; if (await save(next)) d.close();
     }), i > 0 && rows[i] ? h('button', { class: 'btn', onclick: () => move(-1) }, 'Yukarı taşı') : null, i < rows.length - 1 ? h('button', { class: 'btn', onclick: () => move(1) }, 'Aşağı taşı') : null,
-    rows[i] ? h('button', { class: 'btn bad', onclick: async () => { if (await ask('Bu görev listeden çıkarılsın mı?', 'Listeden çıkar')) { d.close(); save(rows.filter((_, n) => n !== i)); } } }, 'Listeden çıkar') : null,
+    rows[i] ? h('button', { class: 'btn bad', onclick: async () => { if (await ask('Bu kişi listeden çıkarılsın mı?', 'Listeden çıkar')) { d.close(); save(rows.filter((_, n) => n !== i)); } } }, 'Listeden çıkar') : null,
     h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
   };
-  return [h('h1', {}, 'Görev listesi'), h('p', { class: 'soft' }, 'ŞYK yoklaması ve toplantı raporu bu sırayla çıkar. Değişiklik eski tutanakları değiştirmez.'),
-    h('button', { class: 'btn main', onclick: () => edit(rows.length) }, icon('plus'), 'Görev ekle'),
-    rows.length ? h('div', { class: 'list' }, ...rows.map((r, i) => h('button', { class: 'item', onclick: () => edit(i) }, h('span', { class: 'body' }, h('span', { class: 'meta' }, `${i + 1}. ${r.title}`), h('b', {}, r.name || 'Boş')), h('span', { class: 'link' }, 'Değiştir'))))
-      : h('button', { class: 'btn', onclick: () => save(POSTS.map((title) => ({ title, name: '' }))) }, `${POSTS.length} hazır görevi ekle`)];
+  return [h('h1', {}, 'Kişiler'), h('p', { class: 'soft' }, 'ŞYK yoklaması ve toplantı raporu bu sırayla çıkar. Değişiklik eski tutanakları değiştirmez.'),
+    h('button', { class: 'btn main', onclick: () => edit(rows.length) }, icon('plus'), 'Kişi ekle'),
+    rows.length ? h('div', { class: 'list' }, ...rows.map((r, i) => h('button', { class: 'item', onclick: () => edit(i) }, h('span', { class: 'body' }, h('b', {}, r.name || 'Adı eksik'), r.title ? h('span', { class: 'meta' }, r.title) : null), h('span', { class: 'link' }, 'Değiştir'))))
+      : h('p', { class: 'empty' }, 'Henüz kişi yok.')];
 }
 async function logoPage() {
   const has = (await fetch('/api/logo')).status === 200;
