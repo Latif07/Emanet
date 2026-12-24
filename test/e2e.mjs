@@ -1,19 +1,22 @@
 // node test/e2e.mjs  |  BIG_MB=300 ile büyük video denemesi
+// LOCAL_WORKER=1: Worker Node içinde çalışır (kapsama ölçümü için, bkz. local.mjs)
 import assert from 'node:assert/strict';
 import { spawn, execFileSync } from 'node:child_process';
 import { createHash, pbkdf2Sync, randomBytes, randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import { g, server, SECRETS } from './fake-google.mjs';
 import { Uploader } from '../public/upload.js';
+import { openDb } from './local.mjs';
+const LOCAL = !!process.env.LOCAL_WORKER;
 const STATE = '/tmp/emanet-test', B = 'http://127.0.0.1:8799', PART = 5 << 20, BIG = +(process.env.BIG_MB || 40);
 rmSync(STATE, { recursive: true, force: true });
 const env = { ...process.env, CI: '1', WRANGLER_SEND_METRICS: 'false' };
 const wr = (...a) => execFileSync('npx', ['wrangler', ...a], { env, stdio: ['ignore', 'pipe', 'pipe'] }).toString();
-const sql = (q) => wr('d1', 'execute', 'emanet', '--local', '--persist-to', STATE, '--command', q);
-wr('d1', 'migrations', 'apply', 'emanet', '--local', '--persist-to', STATE);
+const sql = (q) => { if (!LOCAL) return wr('d1', 'execute', 'emanet', '--local', '--persist-to', STATE, '--command', q); const db = openDb(STATE + '/db.sqlite', false); db.exec(q); db.close(); };
+if (!LOCAL) wr('d1', 'migrations', 'apply', 'emanet', '--local', '--persist-to', STATE);
 await new Promise((r) => server.listen(9911, r));
 const vars = { APP_SECRET: 'x'.repeat(40), SETUP_KEY: 'kur', GOOGLE_CLIENT_ID: 'id', GOOGLE_CLIENT_SECRET: SECRETS.client, GOOGLE_AUTH_BASE: 'http://127.0.0.1:9911', GOOGLE_TOKEN_BASE: 'http://127.0.0.1:9911', GOOGLE_API_BASE: 'http://127.0.0.1:9911' };
-const dev = spawn('npx', ['wrangler', 'dev', '--port', '8799', '--test-scheduled', '--persist-to', STATE, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { env: { ...env, HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '' }, detached: true });
+const dev = LOCAL ? spawn(process.execPath, ['--disable-warning=ExperimentalWarning', new URL('./local.mjs', import.meta.url).pathname, '8799', STATE], { env: { ...env, ...vars }, detached: true }) : spawn('npx', ['wrangler', 'dev', '--port', '8799', '--test-scheduled', '--persist-to', STATE, ...Object.entries(vars).flatMap(([k, v]) => ['--var', `${k}:${v}`])], { env: { ...env, HTTP_PROXY: '', HTTPS_PROXY: '', http_proxy: '', https_proxy: '' }, detached: true });
 let out = ''; dev.stdout.on('data', (d) => { out += d; }); dev.stderr.on('data', (d) => { out += d; });
 const stop = () => { try { process.kill(-dev.pid); } catch {} server.close(); server.closeAllConnections(); };
 for (let i = 0; i < 80; i++) { try { await fetch(B + '/api/setup'); break; } catch { await new Promise((r) => setTimeout(r, 500)); } }
@@ -464,4 +467,4 @@ try {
   await t('rapor ve kayıt defteri', async () => { const r = await admin.ok('/admin/report'); assert.ok(r.units[0].months.some((m) => m > 0)); assert.ok((await admin.ok('/admin/log')).log.length > 10); });
   console.log(`\n${n} test geçti`);
   if (process.env.KEEP) { console.log('açık'); await new Promise((r) => process.once('SIGTERM', r)); }
-} catch (e) { console.error(e); console.error(out.slice(-2500)); process.exitCode = 1; } finally { stop(); }
+} catch (e) { console.error(e); console.error(out.slice(-2500)); process.exitCode = 1; } finally { stop(); if (LOCAL && dev.exitCode === null) await new Promise((r) => dev.once('exit', r)); }
