@@ -1,0 +1,6 @@
+{
+  "name": "emanet-test",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "monocart-coverage-reports": "^2.12.0", "playwright": "1.63.0" }
+}

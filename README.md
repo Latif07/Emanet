@@ -20,6 +20,9 @@ Akış: telefon → doğrudan Drive `Emanet / Bekleyen` (en çok 30 gün) → y�
     npm install
     cp .dev.vars.example .dev.vars   # değerleri doldurun
     npm run dev
-    npm test                         # BIG_MB=300 npm test: 300 MB video denemesi
+    npm test                         # bütün testler + kapsama (%90 altında başarısız); BIG_MB=300: 300 MB video denemesi
+    npm run test:e2e                 # yalnız uçtan uca testler (wrangler üzerinde)
 
-`src/index.js` API, `src/minutes.js` toplantı tutanakları, `src/drive.js` Google Drive, `public/` arayüz, `migrations/` veritabanı, `test/` uçtan uca testler (Google taklidiyle).
+Kapsama ölçümü için `npm --prefix test install` ve `npx --prefix test playwright install chromium` gerekir.
+
+`src/index.js` API, `src/minutes.js` toplantı tutanakları, `src/drive.js` Google Drive, `public/` arayüz, `migrations/` veritabanı, `test/` testler (Google taklidiyle): `e2e.mjs` API akışları, `api.mjs` yetki ve hata yolları, `ui.mjs` tarayıcı testleri.
