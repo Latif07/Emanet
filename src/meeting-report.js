@@ -6,24 +6,45 @@ const LOGO_MAX = 300 * 1024;
 
 /** Rows of {title, name} (and mark, for the attendance of a minute). Refuses instead of cutting. */
 export function rosterRows(value, withMark) {
-  if (!Array.isArray(value) || value.length > ROSTER_MAX) fail(400, `Görev listesi en fazla ${ROSTER_MAX} satır olabilir.`);
+  if (!Array.isArray(value) || value.length > ROSTER_MAX) fail(400, `Kişi listesi en fazla ${ROSTER_MAX} satır olabilir.`);
   return value.map((r) => {
     const title = String(r?.title ?? '').trim(), name = String(r?.name ?? '').trim();
-    if (!title || title.length > 80 || name.length > 80) fail(400, 'Görev yazın (görev ve ad en fazla 80 karakter).');
+    if ((!title && !name) || title.length > 80 || name.length > 80) fail(400, 'Ad soyad yazın (ad ve görev en fazla 80 karakter).');
     return withMark ? { title, name, mark: ['y', 'n'].includes(r.mark) ? r.mark : '' } : { title, name };
   });
 }
 
+// two people written on one line: "İsmail, Latif", "Ali ve Veli", "Ali / Veli"
+const SEVERAL = /[,;/&+\n]|\sve\s/i;
+const fold = (s) => s.normalize('NFC').toLocaleLowerCase('tr').replace(/\s+/g, ' ');
+
+/**
+ * Every row is one person, once. Rows saved before this rule are let through unchanged,
+ * so that the list can still be repaired one row at a time.
+ */
+function checkPeople(rows, old) {
+  const kept = old.map((r) => JSON.stringify([r.title, r.name]));
+  for (const r of rows) {
+    const i = kept.indexOf(JSON.stringify([r.title, r.name]));
+    if (i >= 0) { kept.splice(i, 1); continue; }
+    if (!r.name) fail(400, 'Ad soyad yazın.');
+    if (SEVERAL.test(r.name)) fail(400, 'Her satıra tek kişi yazın.');
+    if (rows.filter((x) => fold(x.name) === fold(r.name)).length > 1) fail(400, `${r.name} listede zaten var.`);
+  }
+}
+
+const stored = async (env) => (await env.DB.prepare('SELECT title,name FROM roster ORDER BY pos').all()).results;
 export async function getRoster(env) {
-  return json({ rows: (await env.DB.prepare('SELECT title,name FROM roster ORDER BY pos').all()).results });
+  return json({ rows: await stored(env) });
 }
 /** The whole list is replaced; its order is the order of the report. */
 export async function saveRoster(env, me, b) {
   const rows = rosterRows(b.rows, false);
+  checkPeople(rows, await stored(env));
   await env.DB.batch([
     env.DB.prepare('DELETE FROM roster'),
     env.DB.prepare("INSERT INTO roster(pos,title,name) SELECT key, value->>'title', value->>'name' FROM json_each(?)").bind(JSON.stringify(rows)),
-    log(env, me, 'görev listesini değiştirdi', { detail: `${rows.length} görev` }),
+    log(env, me, 'kişi listesini değiştirdi', { detail: `${rows.length} kişi` }),
   ]);
   return json({ ok: true });
 }

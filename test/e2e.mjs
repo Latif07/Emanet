@@ -393,12 +393,12 @@ try {
     assert.equal((await save([{ ...m.decisions[0], unit: null }, ...m.decisions.slice(1)])).s, 200); assert.equal(m.decisions[0].unit, null);
   });
   await t('görev listesi: yalnız yönetici okur ve yazar; sıra korunur', async () => {
-    const rows = [{ title: 'Şube Başkanı', name: 'Uydurma Bir' }, { title: 'Şube Sekreteri', name: 'Uydurma İki' }, { title: 'Şube Basın Yayın Başkanı', name: '' }];
+    const rows = [{ title: 'Şube Başkanı', name: 'Uydurma Bir' }, { title: 'Şube Sekreteri', name: 'Uydurma İki' }, { title: '', name: 'Uydurma Üç' }];
     for (const c of [ali, veli, can]) { assert.equal((await c.j('/admin/roster')).s, 403); assert.equal((await c.j('/admin/roster', { body: { rows } })).s, 403); }
     assert.equal((await anon.j('/admin/roster')).s, 401);
     assert.deepEqual((await admin.ok('/admin/roster')).rows, []);
     await admin.ok('/admin/roster', { body: { rows } }); assert.deepEqual((await admin.ok('/admin/roster')).rows, rows);
-    for (const bad of [{}, { rows: [{ name: 'görevsiz' }] }, { rows: [{ title: 'x'.repeat(81) }] }, { rows: Array(61).fill({ title: 'a' }) }]) assert.equal((await admin.j('/admin/roster', { body: bad })).s, 400, JSON.stringify(bad).slice(0, 40));
+    for (const bad of [{}, { rows: [{}] }, { rows: [{ title: 'adsız' }] }, { rows: [{ name: 'İsmail, Latif' }] }, { rows: [{ name: 'Ali ve Veli' }] }, { rows: [{ name: 'Aynı Ad' }, { name: 'aynı  ad' }] }, { rows: [{ title: 'x'.repeat(81) }] }, { rows: Array.from({ length: 61 }, (_, i) => ({ name: 'k' + i })) }]) assert.equal((await admin.j('/admin/roster', { body: bad })).s, 400, JSON.stringify(bad).slice(0, 40));
     assert.deepEqual((await admin.ok('/admin/roster')).rows, rows, 'a refused list changes nothing');
   });
   await t('ŞYK yoklaması tutanakta kopya olarak durur; liste değişince eski rapor değişmez, birim görmez', async () => {
@@ -413,7 +413,7 @@ try {
     const { attendance: _a, lesson: _l, ...older } = draft({ unit: board.id });
     await admin.ok(`/minutes/${id}`, { body: { ...older, decisions: m.decisions, rev: m.rev } });
     m = await get(admin, id); assert.equal(m.attendance.length, 3); assert.equal(m.lesson, 'Sabır');
-    assert.equal((await admin.j(`/minutes/${id}`, { body: { ...draft({ unit: board.id }), attendance: [{ name: 'x' }], rev: m.rev } })).s, 400);
+    assert.equal((await admin.j(`/minutes/${id}`, { body: { ...draft({ unit: board.id }), attendance: [{}], rev: m.rev } })).s, 400);
     for (const bad of [{ text: 'a', owner: Array.from({ length: 11 }, (_, i) => 'k' + i).join('\n') }, { text: 'a', owner: 'x'.repeat(81) }]) assert.equal((await admin.j('/minutes', { body: draft({ unit: board.id, decisions: [bad] }) })).s, 400);
     const own = (await ali.ok('/minutes', { body: draft({ lesson: 'birim', attendance }) })).id;
     const u = await get(ali, own); assert.equal(u.board, false); assert.equal(u.lesson, ''); assert.deepEqual(u.attendance, []);

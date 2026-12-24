@@ -21,7 +21,7 @@ function decisionText(t) {
 export function printView(m, status) {
   const guests = lines(m.attendees);
   const attendance = m.board
-    ? [...m.attendance.map((r) => [r.name, r.title, MARK[r.mark]]), ...guests.map((g) => [g, m.attendance.length ? 'Misafir' : '', '✓'])]
+    ? [...m.attendance.filter((r) => r.name).map((r) => [r.name, r.title, MARK[r.mark]]), ...guests.map((g) => [g, m.attendance.length ? 'Misafir' : '', '✓'])]
     : guests.map((g) => [g]);
   const agenda = lines(m.agenda), notes = lines(m.notes);
   while (notes.length < 3) notes.push('');
