@@ -490,3 +490,26 @@ test('kurumlar birbirinin hiçbir verisini göremez ve değiştiremez', async ()
   const back = (await b.req('/google/callback?code=c&state=' + new URL(url).searchParams.get('state'))).headers.get('location');
   assert.match(decodeURIComponent(back), /başka bir kurumda/);
 });
+
+test('davet: tek kullanımlık, süreli, yalnız kurucu verir; yeni kurum boş ve ayrı başlar', async () => {
+  const w = await world();
+  assert.equal((await w.ali.j('/admin/invites', { body: {} })).s, 403);
+  const { token } = await w.admin.ok('/admin/invites', { body: {} });
+  const body = { invite: token, org: 'Yeni Dernek', kind: 'dernek', name: 'Can', username: 'can', key: key('c') };
+  const c = w.client();
+  assert.equal((await c.j('/join', { body: { ...body, invite: 'yanlis' } })).s, 403);
+  assert.equal((await c.j('/join', { body: { ...body, username: 'admin' } })).s, 409);
+  await c.ok('/join', { body });
+  const me = await c.ok('/me');
+  assert.deepEqual(me.org, { name: 'Yeni Dernek', kind: 'dernek', setupDone: false });
+  assert.deepEqual(me.units, []);
+  assert.equal(me.user.owner, false);
+  assert.equal((await c.j('/admin/invites', { body: {} })).s, 403);
+  assert.equal((await w.client().j('/join', { body: { ...body, username: 'can2' } })).s, 403, 'used once');
+  await c.ok('/admin/org', { body: { org: 'Yeni Ad', kind: 'kurum', setupDone: true } });
+  assert.equal((await c.ok('/me')).org.setupDone, true);
+  assert.equal((await w.admin.ok('/me')).org.name, '');
+  const old = await w.admin.ok('/admin/invites', { body: {} });
+  w.run('UPDATE invites SET expires=1 WHERE used_at IS NULL');
+  assert.equal((await w.client().j('/join', { body: { ...body, invite: old.token, username: 'can3' } })).s, 403, 'expired');
+});

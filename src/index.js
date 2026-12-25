@@ -15,7 +15,7 @@ const cookie = (url, value, age) => `emanet=${value}; Path=/; HttpOnly; SameSite
 async function currentUser(env, req) {
   const c = cookieOf(req);
   if (!c) return null;
-  return env.DB.prepare(`SELECT u.id,u.username,u.name,u.title,u.role,u.unit_id,u.must_change,u.org_id,n.name unit_name
+  return env.DB.prepare(`SELECT u.id,u.username,u.name,u.title,u.role,u.unit_id,u.must_change,u.org_id,u.owner,n.name unit_name
     FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN units n ON n.id=u.unit_id
     WHERE s.token=? AND s.expires>? AND u.active=1`).bind(await sha256(c), Date.now()).first();
 }
@@ -48,6 +48,50 @@ async function login(env, req, url, b) {
   }
   await env.DB.prepare('DELETE FROM login_fails WHERE key=?').bind(keys[0]).run();
   return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
+}
+
+/* ---------- organisations ---------- */
+const KINDS = ['cami', 'dernek', 'kurum'];
+const orgName = (b) => text(b.org, 80) || fail(400, 'Kurumun adını yazın.');
+const kindOf = (b) => (KINDS.includes(b.kind) ? b.kind : 'cami');
+
+/** A new organisation with its board unit and first administrator, against an unused invitation. */
+async function join(env, url, b) {
+  const hash = await sha256(String(b.invite || '')), now = Date.now();
+  const bad = () => fail(403, 'Davet bağlantısı geçersiz, kullanılmış veya süresi dolmuş.');
+  if (!await env.DB.prepare('SELECT 1 FROM invites WHERE hash=? AND used_at IS NULL AND expires>?').bind(hash, now).first()) bad();
+  const org = orgName(b), name = text(b.name, 60) || fail(400, 'Ad soyad yazın.'), username = needUsername(b.username), key = needKey(b.key);
+  if (await env.DB.prepare('SELECT 1 FROM users WHERE username=?').bind(username).first()) fail(409, 'Bu kullanıcı adı alınmış.');
+  // claimed in one statement, so that two people cannot use the same invitation
+  const claim = await env.DB.prepare('UPDATE invites SET used_at=? WHERE hash=? AND used_at IS NULL AND expires>?').bind(now, hash, now).run();
+  if (!claim.meta.changes) bad();
+  const { id } = await env.DB.prepare('INSERT INTO orgs(name,kind,created_at) VALUES(?,?,?) RETURNING id').bind(org, kindOf(b), now).first();
+  const salt = randomHex(16);
+  await env.DB.batch([
+    env.DB.prepare("INSERT INTO units(org_id,name,board) VALUES(?,'Yönetim Kurulu',1)").bind(id),
+    env.DB.prepare("INSERT INTO users(org_id,username,name,title,role,salt,pass,must_change,created_at) VALUES(?,?,?,'Yönetici','admin',?,?,0,?)").bind(id, username, name, salt, await passOf(env, salt, key), now),
+  ]);
+  const u = await env.DB.prepare('SELECT id FROM users WHERE username=?').bind(username).first();
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
+}
+
+/** For the owner of the installation: a link that lets one new organisation in. */
+async function invite(env, me) {
+  if (!me.owner) fail(403, 'Yetkiniz yok.');
+  const token = randomHex(), now = Date.now();
+  await env.DB.batch([
+    env.DB.prepare('INSERT INTO invites(hash,created_at,expires) VALUES(?,?,?)').bind(await sha256(token), now, now + 7 * DAY),
+    log(env, me, 'kurum daveti oluşturdu'),
+  ]);
+  return json({ token });
+}
+
+async function saveOrg(env, me, b) {
+  await env.DB.batch([
+    env.DB.prepare('UPDATE orgs SET name=?, kind=?, setup_done=MAX(setup_done,?) WHERE id=?').bind(orgName(b), kindOf(b), b.setupDone === true ? 1 : 0, env.ORG),
+    log(env, me, 'kurum bilgisini düzenledi', { detail: text(b.org, 80) }),
+  ]);
+  return json({ ok: true });
 }
 
 /* ---------- units ---------- */
@@ -378,6 +422,8 @@ async function admin(env, me, req, url, path, b) {
     ]);
     return json({ ok: true });
   }
+  if (m === 'POST' && path === '/org') return saveOrg(env, me, b);
+  if (m === 'POST' && path === '/invites') return invite(env, me);
   if (m === 'POST' && path === '/google/start') {
     if (!env.GOOGLE_CLIENT_ID || !env.GOOGLE_CLIENT_SECRET) fail(409, 'Google anahtarları sunucuya henüz eklenmemiş. Kurulum belgesindeki 2. adıma bakın.');
     const state = randomHex(16);
@@ -406,10 +452,11 @@ async function route(req, env, url) {
     if (!empty) fail(409, 'Kurulum zaten yapılmış.');
     if (!env.SETUP_KEY || !sameText(await sha256(String(b.setup || '')), await sha256(env.SETUP_KEY))) fail(403, 'Kurulum anahtarı yanlış.');
     const salt = randomHex(16), username = needUsername(b.username), name = text(b.name, 60) || fail(400, 'Ad soyad yazın.');
-    const u = await env.DB.prepare("INSERT INTO users(org_id,username,name,title,role,salt,pass,must_change,created_at) VALUES(1,?,?,'Yönetici','admin',?,?,0,?) RETURNING id").bind(username, name, salt, await passOf(env, salt, needKey(b.key)), Date.now()).first();
+    const u = await env.DB.prepare("INSERT INTO users(org_id,owner,username,name,title,role,salt,pass,must_change,created_at) VALUES(1,1,?,?,'Yönetici','admin',?,?,0,?) RETURNING id").bind(username, name, salt, await passOf(env, salt, needKey(b.key)), Date.now()).first();
     return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
   }
   if (m === 'POST' && path === '/login') return login(env, req, url, b);
+  if (m === 'POST' && path === '/join') return join(env, url, b);
 
   const me = await currentUser(env, req);
   if (!me) fail(401, 'Oturum açın.');
@@ -417,9 +464,10 @@ async function route(req, env, url) {
   if (m === 'GET' && path === '/me') {
     const { results } = await env.DB.prepare('SELECT * FROM units WHERE org_id=? ORDER BY id').bind(env.ORG).all();
     const admin = me.role === 'admin', board = results.find((u) => u.board);
+    const org = await env.DB.prepare('SELECT name,kind,setup_done FROM orgs WHERE id=?').bind(env.ORG).first();
     // Everyone needs the unit names to say which unit a decision is for.
     const units = results.filter((u) => !u.board && (admin || u.active)).map(({ id, name, active }) => ({ id, name, active }));
-    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change }, units, board: admin && board ? { id: board.id, name: board.name } : null, today: localParts(Date.now(), env.TIMEZONE).date });
+    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change, owner: !!me.owner }, org: { name: org.name, kind: org.kind, setupDone: !!org.setup_done }, units, board: admin && board ? { id: board.id, name: board.name } : null, today: localParts(Date.now(), env.TIMEZONE).date });
   }
   if (m === 'POST' && path === '/logout') {
     await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await sha256(cookieOf(req))).run();

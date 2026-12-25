@@ -123,7 +123,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         if (!yes) return;
         try { await call(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } }); dropDraft(id); toast('Tutanak silindi.'); go('minutes', null, { replace: true }); } catch (err) { toast(err.message); again(); }
       } }, 'Tutanağı sil') : null,
-      printView(m, STATUS[m.status]),
+      printView(m, STATUS[m.status], S.org?.name),
     ];
   }
   function rejectDialog(m, done) {

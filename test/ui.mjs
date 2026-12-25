@@ -484,6 +484,23 @@ try {
   });
 
   assert.deepEqual(errors, [], 'no page errors');
+  await t('davet edilen kurum: hesap açar, kurulumu adım adım tamamlar, diğer kurumu görmez', async () => {
+    await as('yonetici'); await line('Rapor ve yönetim'); await line('Kurum davet et');
+    const link = (await dialog().locator('pre.secret').textContent()).trim(); await inDialog('Kapat').click();
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await head('Emanet');
+    await field('Cami, dernek veya kurum adı', 'Deneme Derneği'); await page.getByLabel('Türü').selectOption('dernek');
+    await field('Adınız soyadınız', 'Yeni Yönetici'); await field('Kullanıcı adı', 'yeniyonetici'); await field('Şifre (en az 8 karakter)', 'sifre-98765'); await btn('Hesabı aç').click();
+    await head('Birimler'); await field('Birimler', 'Gençlik\nEğitim'); await btn('Kaydet ve devam et').click();
+    await head('Kişiler'); await field('Kişiler', 'Kişi Bir - Başkan\nKişi İki'); await btn('Kaydet ve devam et').click();
+    await head('Birim sorumluları');
+    const unit = page.locator('section.card', { has: page.getByRole('heading', { name: 'Gençlik' }) });
+    await field('Sorumlunun adı soyadı', 'Sorumlu Kişi', unit); await field('Kullanıcı adı', 'genclik', unit); await btn('Hesap aç', unit).click();
+    await seen('Sorumlu Kişi için giriş bilgisi'); await inDialog('Kapat').click(); await btn('Devam et').click();
+    await head('Google Drive'); await page.screenshot({ path: process.env.SHOT || '/dev/null', type: 'png' }).catch(() => {});
+    await btn('Kurulumu bitir').click(); await toast('Kurulum tamamlandı.'); await head('Merhaba'); await seen('Deneme Derneği');
+    assert.equal(count("roster WHERE org_id=2"), 2);
+    await tile('Kararlar'); await seen('Açık karar yok.');
+  });
   console.log(`\n${n} tarayıcı testi geçti`);
 } catch (e) {
   console.error(e); console.error('page errors:', errors);

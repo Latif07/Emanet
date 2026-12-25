@@ -18,7 +18,7 @@ function decisionText(t) {
   return x ? [h('b', {}, x[0]), t.slice(x[0].length)] : [t];
 }
 
-export function printView(m, status) {
+export function printView(m, status, org) {
   const guests = lines(m.attendees);
   const attendance = m.board
     ? [...m.attendance.filter((r) => r.name).map((r) => [r.name, r.title, MARK[r.mark]]), ...guests.map((g) => [g, m.attendance.length ? 'Misafir' : '', '✓'])]
@@ -27,7 +27,7 @@ export function printView(m, status) {
   while (notes.length < 3) notes.push('');
   const top = h('div', { class: 'top' }, logo('toplogo'));
   const head = h('div', { class: 'head' },
-    h('div', { class: 'facts' }, h('p', {}, 'Tarih: ', h('b', {}, shortDay(m.date))),
+    h('div', { class: 'facts' }, org ? h('p', {}, h('b', {}, org)) : null, h('p', {}, 'Tarih: ', h('b', {}, shortDay(m.date))),
       m.board ? h('p', {}, `Rıdvan Dersi: ${m.lesson}`) : null,
       m.status === 'approved' ? null : h('p', { class: 'draft' }, `ONAYLANMAMIŞ (${status})`)),
     h('h1', {}, `${m.board ? 'ŞYK' : m.unit.toLocaleUpperCase('tr')} TOPLANTI RAPORU`));
