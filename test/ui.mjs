@@ -281,14 +281,14 @@ try {
     await page.locator('.item', { hasText: 'ses.mp3' }).click(); await seen('Onaylayan: Yönetici Deneme'); await inDialog('Kapat').click();
     await page.locator('.item', { hasText: 'gezi.mp4' }).click(); await seen('Sebep: Bulanık'); assert.equal(await dialog().getByRole('link', { name: 'İndir' }).count(), 0); await inDialog('Kapat').click();
     const row = db.prepare("SELECT * FROM files WHERE name='ses.mp3'").get();
-    for (let i = 0; i < 65; i++) sql("INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,in_waiting,created_at) VALUES(?,?,?,?,?,?,?,?,?,'approved',0,?)", `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`, row.unit_id, row.user_id, 'eski-' + i, 'text/plain', 2 ** 31, 'h', '', '2025-01-01', i);
+    for (let i = 0; i < 65; i++) sql("INSERT INTO files(org_id,id,unit_id,user_id,name,mime,size,hash,note,event_date,status,in_waiting,created_at) VALUES(1,?,?,?,?,?,?,?,?,?,'approved',0,?)", `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`, row.unit_id, row.user_id, 'eski-' + i, 'text/plain', 2 ** 31, 'h', '', '2025-01-01', i);
     await page.reload(); await btn('Daha fazla göster').click(); await seen('eski-0'); await seen('2 GB');
   });
 
   await t('rapor, kayıt defteri, bekleme alanı', async () => {
     await manage('Birim raporu'); await head('Birim raporu'); await seen('Bu ay dosya göndermeyen');
     await page.getByLabel('Yıl').selectOption('2025'); await page.getByText('Bu ay dosya göndermeyen').waitFor({ state: 'detached' });
-    for (let i = 0; i < 90; i++) sql("INSERT INTO log(at,user_name,action,detail) VALUES(?,'Sistem','deneme',?)", Date.now(), 'kayıt ' + i);
+    for (let i = 0; i < 90; i++) sql("INSERT INTO log(org_id,at,user_name,action,detail) VALUES(1,?,'Sistem','deneme',?)", Date.now(), 'kayıt ' + i);
     await manage('Kayıt defteri'); await head('Kayıt defteri'); const before = await page.locator('.list .item').count();
     await btn('Daha eskileri göster').click(); await page.waitForFunction((n) => document.querySelectorAll('.list .item').length > n, before);
     await manage('Google Drive'); await seen('Bekleme alanı'); await seen('dolu, sınır');
@@ -447,7 +447,7 @@ try {
 
   await t('uzun tutanak listesi sayfa sayfa gelir', async () => {
     const m = minute('Ali gündemi');
-    for (let i = 0; i < 65; i++) sql("INSERT INTO minutes(id,unit_id,user_id,meeting_date,agenda,status,rev,created_at,updated_at) VALUES(?,?,?,'2025-01-01','eski',?,'r',0,0)", `10000000-0000-0000-0000-${String(i).padStart(12, '0')}`, m.unit_id, m.user_id, 'approved');
+    for (let i = 0; i < 65; i++) sql("INSERT INTO minutes(org_id,id,unit_id,user_id,meeting_date,agenda,status,rev,created_at,updated_at) VALUES(1,?,?,?,'2025-01-01','eski',?,'r',0,0)", `10000000-0000-0000-0000-${String(i).padStart(12, '0')}`, m.unit_id, m.user_id, 'approved');
     await page.reload(); await head('Tutanaklar'); const before = await page.locator('.list .item').count();
     await btn('Daha fazla göster').click(); await page.waitForFunction((n) => document.querySelectorAll('.list .item').length > n, before);
     await page.locator('.bar .pill', { hasText: 'Arşiv' }).click(); await head('Arşiv');
@@ -484,6 +484,35 @@ try {
   });
 
   assert.deepEqual(errors, [], 'no page errors');
+  await t('davet edilen kurum: hesap açar, kurulumu adım adım tamamlar, diğer kurumu görmez', async () => {
+    await as('yonetici'); await line('Rapor ve yönetim'); await line('Kurum davet et');
+    const link = (await dialog().locator('pre.secret').textContent()).trim(); await inDialog('Kapat').click();
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await head('Emanet');
+    await field('Cami, dernek veya kurum adı', 'Deneme Derneği'); await page.getByLabel('Türü').selectOption('dernek');
+    await field('Adınız soyadınız', 'Yeni Yönetici'); await field('Kullanıcı adı', 'yeniyonetici'); await field('Şifre (en az 8 karakter)', 'sifre-98765'); await btn('Hesabı aç').click();
+    await head('Birimler'); await field('Birimler', 'Gençlik\nEğitim'); await btn('Kaydet ve devam et').click();
+    await head('Kişiler'); await field('Kişiler', 'Kişi Bir - Başkan\nKişi İki'); await btn('Kaydet ve devam et').click();
+    await head('Birim sorumluları');
+    const unit = page.locator('section.card', { has: page.getByRole('heading', { name: 'Gençlik' }) });
+    await field('Sorumlunun adı soyadı', 'Sorumlu Kişi', unit); await field('Kullanıcı adı', 'genclik', unit); await btn('Hesap aç', unit).click();
+    await seen('Sorumlu Kişi için giriş bilgisi'); await inDialog('Kapat').click(); await btn('Devam et').click();
+    await head('Google Drive'); await page.screenshot({ path: process.env.SHOT || '/dev/null', type: 'png' }).catch(() => {});
+    await btn('Kurulumu bitir').click(); await toast('Kurulum tamamlandı.'); await head('Merhaba'); await seen('Deneme Derneği');
+    assert.equal(count("roster WHERE org_id=2"), 2);
+    await tile('Kararlar'); await seen('Açık karar yok.');
+  });
+  await t('kurucu: kurumlar, şifre sıfırlama bağlantısı, durdurma; kurum bilgisi', async () => {
+    await as('yonetici'); await line('Rapor ve yönetim'); await line('Kurum bilgisi');
+    await field('Cami, dernek veya kurum adı', 'Deneme Camisi'); await btn('Kaydet').click(); await toast('Kaydedildi.');
+    await line('Kurumlar'); await head('Kurumlar');
+    const other = page.locator('section.card', { has: page.getByRole('heading', { name: 'Deneme Derneği' }) });
+    await btn('Yeni Yönetici: şifre sıfırla', other).click(); await inDialog('Bağlantı oluştur').click();
+    const link = (await dialog().locator('pre.secret').textContent()).trim(); await inDialog('Kapat').click();
+    await btn('Durdur', other).click(); await inDialog('Durdur').click(); await toast('Kurum durduruldu.'); await btn('Yeniden aç', other).click(); await toast('Kurum yeniden açıldı.');
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await head('Yeni şifre');
+    await field('Yeni şifre (en az 8 karakter)', 'baska-sifre-1'); await field('Yeni şifre, tekrar', 'baska-sifre-1'); await btn('Şifreyi kaydet').click(); await head('Merhaba');
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await seen('süresi dolmuş');
+  });
   console.log(`\n${n} tarayıcı testi geçti`);
 } catch (e) {
   console.error(e); console.error('page errors:', errors);

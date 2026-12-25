@@ -4,7 +4,7 @@ import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import worker from '../src/index.js';
-import { lastEvening, localParts, seal, unseal, sameText, cleanName } from '../src/util.js';
+import { lastEvening, localParts, seal, unseal, sameText, cleanName, hmac } from '../src/util.js';
 import { d1, openDb, vars } from './local.mjs';
 import { g, server, SECRETS } from './fake-google.mjs';
 
@@ -182,12 +182,12 @@ test('Google bağlama hataları yöneticiye anlaşılır metinle döner, anahtar
   assert.match(new URL(r.headers.get('location')).searchParams.get('google'), /izni verilmedi/);
   assert.equal((await w.ali.j('/google/callback?code=c&state=x')).s, 403);
   await w.admin.ok('/admin/google/start', { body: {} });
-  w.run("UPDATE settings SET v=json_set(v,'$.exp',1) WHERE k='google_state'");
-  const st = JSON.parse(w.one("SELECT v FROM settings WHERE k='google_state'").v).state;
+  w.run("UPDATE org_settings SET v=json_set(v,'$.exp',1) WHERE k='google_state'");
+  const st = JSON.parse(w.one("SELECT v FROM org_settings WHERE k='google_state'").v).state;
   assert.match((await w.admin.req('/google/callback?code=c&state=' + st)).headers.get('location'), /dolmu/);
   // a broken answer is not swallowed as a "result"
   await w.admin.ok('/admin/google/start', { body: {} });
-  const st2 = JSON.parse(w.one("SELECT v FROM settings WHERE k='google_state'").v).state;
+  const st2 = JSON.parse(w.one("SELECT v FROM org_settings WHERE k='google_state'").v).state;
   answer('/about', 200, 'not json');
   assert.equal((await w.admin.req('/google/callback?code=c&state=' + st2)).status, 500);
 });
@@ -195,21 +195,21 @@ test('Google bağlama hataları yöneticiye anlaşılır metinle döner, anahtar
 test('başka Google hesabı bağlanınca eski klasörler ve yükleme oturumları unutulur', async () => {
   const w = await world();
   const u = await w.init(w.ali, randomBytes(100));
-  assert.ok(w.one("SELECT 1 x FROM settings WHERE k='folder:root'"));
+  assert.ok(w.one("SELECT 1 x FROM org_settings WHERE k='folder:root'"));
   answer('/about', 200, { user: { emailAddress: 'baska@example.org' } });
   assert.match(await w.connect(), /google=ok/);
-  assert.equal(w.one("SELECT 1 x FROM settings WHERE k LIKE 'folder:%'"), undefined);
+  assert.equal(w.one("SELECT 1 x FROM org_settings WHERE k LIKE 'folder:%'"), undefined);
   assert.equal(w.file(u.id).drive_session, null);
 });
 
 test('erişim anahtarının süresi dolunca yenilenir; yenileme anahtarı yoksa bağlanın denir', async () => {
   const w = await world();
   const old = await seal(w.env.APP_SECRET, JSON.stringify({ t: 'eski', exp: 1 }));
-  w.run("UPDATE settings SET v=? WHERE k='google_access'", old);
+  w.run("UPDATE org_settings SET v=? WHERE k='google_access'", old);
   await w.upload(w.ali);
-  assert.notEqual(w.one("SELECT v FROM settings WHERE k='google_access'").v, old);
+  assert.notEqual(w.one("SELECT v FROM org_settings WHERE k='google_access'").v, old);
   const id = await w.upload(w.ali, 'g.jpg');
-  w.run("DELETE FROM settings WHERE k IN ('google_access','google_refresh')");
+  w.run("DELETE FROM org_settings WHERE k IN ('google_access','google_refresh')");
   assert.equal((await w.approve(id)).code, 'google');
 });
 
@@ -258,12 +258,12 @@ test('Drive hataları: dolu, yoğun ve diğerleri ayrı mesajlar; kayıt açılm
 test('Drive klasörü silinmiş veya çöpteyse yenisi açılır; başka hata yükseltilir', async () => {
   const w = await world();
   await w.init(w.ali, randomBytes(50));
-  const saved = () => w.one("SELECT v FROM settings WHERE k='folder:root'").v, first = saved();
+  const saved = () => w.one("SELECT v FROM org_settings WHERE k='folder:root'").v, first = saved();
   answer('fields=id,trashed', 200, { id: first, trashed: true });
   await w.init(w.ali, randomBytes(51)); assert.notEqual(saved(), first);
   answer('fields=id,trashed', 404); assert.equal((await w.init(w.ali, randomBytes(52))).s, 200);
   answer('fields=id,trashed', 500); assert.equal((await w.init(w.ali, randomBytes(53))).s, 502);
-  w.run("DELETE FROM settings WHERE k LIKE 'folder:%'");
+  w.run("DELETE FROM org_settings WHERE k LIKE 'folder:%'");
   answer('/drive/v3/files?fields=id', 500, {}, { method: 'POST' }); assert.equal((await w.init(w.ali, randomBytes(54))).s, 502);
 });
 
@@ -396,7 +396,7 @@ test('liste: birim, yıl, arama ve sayfalama', async () => {
   assert.deepEqual(await names('?q=t_c'), ['yuzde%.jpg']);
   assert.equal((await w.veli.ok('/files?unit=' + w.units[0].id)).files.length, 1, 'a unit user cannot pick another unit');
   const row = w.one('SELECT * FROM files LIMIT 1');
-  for (let i = 0; i < 61; i++) w.run("INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,'approved',?)", randomUUID(), row.unit_id, row.user_id, 'n' + i, 'x/y', 1, 'h', '', '2026-01-01', i);
+  for (let i = 0; i < 61; i++) w.run("INSERT INTO files(org_id,id,unit_id,user_id,name,mime,size,hash,note,event_date,status,created_at) VALUES(1,?,?,?,?,?,?,?,?,?,'approved',?)", randomUUID(), row.unit_id, row.user_id, 'n' + i, 'x/y', 1, 'h', '', '2026-01-01', i);
   const first = await w.admin.ok('/files'); assert.equal(first.files.length, 60); assert.equal(first.more, true);
   const rest = await w.admin.ok('/files?skip=60'); assert.equal(rest.files.length, 3); assert.equal(rest.more, false);
   const rep = await w.admin.ok('/admin/report?year=abc'); assert.equal(rep.year, localParts(Date.now(), 'Europe/London').date.slice(0, 4));
@@ -434,4 +434,137 @@ test('yardımcılar: İngiltere yaz saatinde de son akşam 20:00; şifreleme ger
   await assert.rejects(unseal('baska', s));
   assert.equal(sameText('a', 'ab'), false);
   assert.equal(cleanName(null), 'dosya');
+});
+
+test('kurumlar birbirinin hiçbir verisini göremez ve değiştiremez', async () => {
+  const w = await world();
+  // organisation A: a file, an approved board minute, the roster and the logo
+  const marker = 'GIZLI-A';
+  const fileId = await w.upload(w.ali, `${marker}.jpg`);
+  await w.admin.ok('/admin/roster', { body: { rows: [{ title: 'Başkan', name: `${marker} Kişi` }] } });
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.from(marker)]);
+  assert.equal((await w.admin.req('/admin/logo', { raw: png })).status, 200);
+  const minuteId = (await w.admin.ok('/minutes', { body: { id: randomUUID(), date: '2026-01-10', agenda: `${marker} gündem`, unit: w.units[0].id, decisions: [{ text: `${marker} karar` }] } })).id;
+  await w.admin.ok(`/admin/minutes/${minuteId}/approve`, { body: { rev: (await w.admin.ok(`/minutes/${minuteId}`)).minute.rev } });
+  const decisionId = w.one('SELECT id FROM decisions').id;
+
+  // organisation B with its own admin, board and one unit that has the same name as one of A's
+  w.run("INSERT INTO orgs(id,name) VALUES(2,'İkinci')");
+  w.run("INSERT INTO units(org_id,name,board) VALUES(2,'Yönetim',1)");
+  w.run('INSERT INTO units(org_id,name) VALUES(2,?)', w.units[0].name);
+  const salt = 's';
+  w.run("INSERT INTO users(org_id,username,name,role,salt,pass,must_change,created_at) VALUES(2,'bekir','Bekir','admin',?,?,0,0)", salt, await hmac(w.env.APP_SECRET, `${salt}:${key('b')}`));
+  const b = w.client();
+  assert.equal((await b.login('bekir', 'b')).s, 200);
+
+  const seen = [];
+  for (const path of ['/me', '/home', '/files', '/minutes', '/decisions', `/decisions?q=${marker}`, '/admin/overview', '/admin/users', '/admin/log', '/admin/report', '/admin/roster']) seen.push(await b.ok(path));
+  assert.ok(!JSON.stringify(seen).includes(marker), 'B sees something of A');
+  assert.equal((await b.req('/logo')).status, 204);
+
+  const ali = w.one("SELECT id FROM users WHERE username='ali'").id, unit = w.units[0].id;
+  const attempts = [
+    [`/files/${fileId}/content`], [`/files/${fileId}/thumb`], [`/files/${fileId}`, { method: 'DELETE' }], [`/files/${fileId}/complete`, { body: {} }], [`/files/${fileId}/progress`, { body: {} }],
+    [`/admin/files/${fileId}/approve`, { body: {} }], [`/admin/files/${fileId}/reject`, { body: {} }], [`/admin/files/${fileId}/restore`, { body: {} }],
+    [`/minutes/${minuteId}`], [`/minutes/${minuteId}`, { body: { date: '2026-01-10', agenda: 'x', rev: 'r' } }], [`/admin/minutes/${minuteId}/delete`, { body: { rev: 'r' } }],
+    [`/decisions/${decisionId}`, { body: { done: true } }],
+    [`/admin/users/${ali}`, { body: { name: 'ele geçirildi', role: 'admin' } }], [`/admin/users/${ali}/password`, { body: { key: key('z') } }], [`/admin/users/${ali}/active`, { body: { active: false } }],
+    [`/admin/units/${unit}`, { body: { name: 'değişti' } }],
+    ['/admin/users', { body: { username: 'sizan', name: 'x', role: 'user', unit, key: key('z') } }],
+    ['/minutes', { body: { id: randomUUID(), date: '2026-01-10', agenda: 'x', unit } }],
+  ];
+  const before = JSON.stringify([w.db.prepare('SELECT * FROM users WHERE org_id=1').all(), w.db.prepare('SELECT * FROM units WHERE org_id=1').all(), w.db.prepare('SELECT * FROM files').all(), w.db.prepare('SELECT * FROM minutes').all(), w.db.prepare('SELECT * FROM decisions').all()]);
+  for (const [path, o] of attempts) assert.ok([400, 403, 404].includes((await b.req(path, o)).status), path);
+  // B's own lists, logo and Drive connection replace nothing of A's
+  await b.ok('/admin/roster', { body: { rows: [{ title: 'Başkan', name: 'B Kişi' }] } });
+  assert.equal((await b.req('/admin/logo', { raw: png })).status, 200);
+  await b.ok('/admin/logo', { method: 'DELETE' });
+  assert.equal((await b.ok('/admin/overview')).google, null);
+  const after = JSON.stringify([w.db.prepare('SELECT * FROM users WHERE org_id=1').all(), w.db.prepare('SELECT * FROM units WHERE org_id=1').all(), w.db.prepare('SELECT * FROM files').all(), w.db.prepare('SELECT * FROM minutes').all(), w.db.prepare('SELECT * FROM decisions').all()]);
+  assert.equal(after, before);
+  assert.equal((await w.admin.ok('/admin/roster')).rows[0].name, `${marker} Kişi`);
+  assert.equal((await w.admin.req('/logo')).status, 200);
+  assert.ok((await w.admin.ok('/admin/overview')).google);
+  // the Google account A uses cannot be connected to B as well
+  const { url } = await b.ok('/admin/google/start', { body: {} });
+  const back = (await b.req('/google/callback?code=c&state=' + new URL(url).searchParams.get('state'))).headers.get('location');
+  assert.match(decodeURIComponent(back), /başka bir kurumda/);
+});
+
+test('davet: tek kullanımlık, süreli, yalnız kurucu verir; yeni kurum boş ve ayrı başlar', async () => {
+  const w = await world();
+  assert.equal((await w.ali.j('/admin/invites', { body: {} })).s, 403);
+  const { token } = await w.admin.ok('/admin/invites', { body: {} });
+  const body = { invite: token, org: 'Yeni Dernek', kind: 'dernek', name: 'Can', username: 'can', key: key('c') };
+  const c = w.client();
+  assert.equal((await c.j('/join', { body: { ...body, invite: 'yanlis' } })).s, 403);
+  assert.equal((await c.j('/join', { body: { ...body, username: 'admin' } })).s, 409);
+  await c.ok('/join', { body });
+  const me = await c.ok('/me');
+  assert.deepEqual(me.org, { name: 'Yeni Dernek', kind: 'dernek', setupDone: false, board: 'Yönetim Kurulu', lesson: '' });
+  assert.deepEqual(me.units, []);
+  assert.equal(me.user.owner, false);
+  assert.equal((await c.j('/admin/invites', { body: {} })).s, 403);
+  assert.equal((await w.client().j('/join', { body: { ...body, username: 'can2' } })).s, 403, 'used once');
+  await c.ok('/admin/org', { body: { org: 'Yeni Ad', kind: 'kurum', setupDone: true } });
+  assert.equal((await c.ok('/me')).org.setupDone, true);
+  assert.equal((await w.admin.ok('/me')).org.name, '');
+  const old = await w.admin.ok('/admin/invites', { body: {} });
+  w.run('UPDATE invites SET expires=1 WHERE used_at IS NULL');
+  assert.equal((await w.client().j('/join', { body: { ...body, invite: old.token, username: 'can3' } })).s, 403, 'expired');
+});
+
+test('kurucu: sıfırlama bağlantısı, durdurma ve silme; kurum adları kuruma özel', async () => {
+  const w = await world();
+  const { token } = await w.admin.ok('/admin/invites', { body: {} });
+  const can = w.client();
+  await can.ok('/join', { body: { invite: token, org: 'Dernek', kind: 'dernek', name: 'Can', username: 'can', key: key('c') } });
+  assert.deepEqual([(await can.ok('/me')).org.board, (await can.ok('/me')).org.lesson], ['Yönetim Kurulu', '']);
+  assert.deepEqual([(await w.admin.ok('/me')).org.board, (await w.admin.ok('/me')).org.lesson], ['ŞYK', 'Rıdvan Dersi']);
+  await can.ok('/admin/org', { body: { org: 'Dernek', kind: 'dernek', board: 'YK', lesson: 'Sohbet' } });
+  await can.ok('/admin/org', { body: { org: 'Dernek', kind: 'dernek', setupDone: true } });
+  assert.equal((await can.ok('/me')).org.lesson, 'Sohbet', 'absent labels are kept');
+  assert.equal((await can.j('/admin/org', { body: { org: 'Dernek', board: ' ' } })).s, 400);
+
+  // only the owner
+  for (const [path, o] of [['/admin/platform/orgs'], ['/admin/platform/reset/1', { body: {} }], ['/admin/platform/orgs/1/suspend', { body: { on: true } }]]) {
+    assert.equal((await can.j(path, o)).s, 403, path); assert.equal((await w.ali.j(path, o)).s, 403, path);
+  }
+  const { orgs } = await w.admin.ok('/admin/platform/orgs');
+  const org = orgs.find((o) => o.name === 'Dernek'), canId = org.admins[0].id;
+  assert.equal((await w.admin.j(`/admin/platform/reset/${w.one("SELECT id FROM users WHERE username='ali'").id}`, { body: {} })).s, 404, 'administrators only');
+
+  const link = (await w.admin.ok(`/admin/platform/reset/${canId}`, { body: {} })).token, anon = w.client();
+  assert.deepEqual(await anon.ok('/reset/info', { body: { token: link } }), { s: 200, username: 'can', name: 'Can' });
+  await anon.ok('/reset', { body: { token: link, key: key('yeni') } });
+  assert.equal((await anon.j('/reset', { body: { token: link, key: key('x') } })).s, 403, 'used once');
+  assert.equal((await can.j('/me')).s, 401, 'old sessions end');
+  assert.equal((await can.login('can', 'yeni')).s, 200);
+
+  assert.equal((await w.admin.j('/admin/platform/orgs/1/suspend', { body: { on: true } })).s, 400, 'not the own organisation');
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: true } });
+  assert.equal((await can.j('/me')).s, 401);
+  assert.equal((await can.login('can', 'yeni')).s, 403);
+  assert.equal((await w.admin.j(`/admin/platform/orgs/${org.id}/delete`, { body: {} })).s, 409, 'not before 30 days');
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: false } });
+  assert.equal((await can.login('can', 'yeni')).s, 200);
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: true } });
+  w.run('UPDATE orgs SET suspended_at=1 WHERE id=?', org.id);
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/delete`, { body: {} });
+  for (const t of ['users', 'units', 'log', 'org_settings']) assert.equal(w.one(`SELECT COUNT(*) n FROM ${t} WHERE org_id=?`, org.id).n, 0, t);
+  assert.equal(w.one('SELECT COUNT(*) n FROM orgs').n, 1);
+  assert.equal((await w.admin.ok('/me')).units.length, 4);
+});
+
+test('kurucu hesabı korunur; şifre değişince sıfırlama bağlantısı ölür', async () => {
+  const w = await world();
+  await w.admin.ok('/admin/users', { body: { name: 'İkinci', username: 'ikinci', role: 'admin', key: key('i') } });
+  const two = w.client(); await two.login('ikinci', 'i');
+  for (const [path, body] of [['/admin/users/1', { name: 'X', role: 'user', unit: 1 }], ['/admin/users/1/password', { key: key('z') }], ['/admin/users/1/active', { active: false }]]) {
+    assert.equal((await two.j(path, { body })).s, 403, path);
+  }
+  const id = w.one("SELECT id FROM users WHERE username='ikinci'").id;
+  const { token } = await w.admin.ok(`/admin/platform/reset/${id}`, { body: {} });
+  await w.admin.ok(`/admin/users/${id}/password`, { body: { key: key('yeni') } });
+  assert.equal((await w.client().j('/reset/info', { body: { token } })).s, 403);
 });

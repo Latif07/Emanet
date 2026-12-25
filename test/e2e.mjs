@@ -50,7 +50,7 @@ class Client {
 }
 const approve = async (c, id) => { const r = await c.ok(`/admin/files/${id}/approve`, { body: {} }); assert.ok(r.done); };
 const connect = async (c) => { const { url } = await c.ok('/admin/google/start', { body: {} }); assert.ok((await c.req('/google/callback?code=c&state=' + new URL(url).searchParams.get('state'))).headers.get('location').endsWith('google=ok')); };
-const disconnect = () => sql("DELETE FROM settings WHERE k IN ('google_refresh','google_access')");
+const disconnect = () => sql("DELETE FROM org_settings WHERE k IN ('google_refresh','google_access')");
 const folderPath = (f) => f ? [...folderPath(g.files.get(f.parents?.[0])), f.name] : [];
 const statusOf = async (c, id) => (await c.ok('/files')).files.find((f) => f.id === id)?.status;
 const cron = () => fetch(B + '/cdn-cgi/handler/scheduled');
@@ -208,7 +208,7 @@ try {
     for (const mime of ['text/html', 'image/svg+xml', 'video/x+xml', 'image/png+xml']) { const id = await ali.upload(randomBytes(300), 'x.html', { mime }); const r = await ali.req(`/files/${id}/content`); assert.equal(r.headers.get('content-type'), 'application/octet-stream'); assert.match(r.headers.get('content-disposition'), /^attachment/); await r.arrayBuffer(); }
   });
   await t('iptal edilen Google izni anlaşılır hata verir', async () => {
-    const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); assert.equal((await ali.init(randomBytes(10), 'q.jpg')).code, 'google'); g.revoke = false; assert.equal(await statusOf(admin, id), 'pending'); await approve(admin, id);
+    const id = await ali.upload(randomBytes(4000), 'z.jpg'); sql("DELETE FROM org_settings WHERE k='google_access'"); g.revoke = true; const r = await admin.j(`/admin/files/${id}/approve`, { body: {} }); assert.equal(r.code, 'google'); assert.equal((await ali.init(randomBytes(10), 'q.jpg')).code, 'google'); g.revoke = false; assert.equal(await statusOf(admin, id), 'pending'); await approve(admin, id);
   });
   /* ---------- toplantılar ---------- */
   let m1, d1, d2;
@@ -447,11 +447,30 @@ try {
     rmSync(dir, { recursive: true, force: true });
     await new Promise((r) => setTimeout(r, 100)); // the blocking commands left fetch holding sockets the server has closed
   });
+  await t('0006: var olan her şey ilk kurumun olur; kayıtlar ve bağlantılar korunur', async () => {
+    const dir = STATE + '-orgs'; rmSync(dir, { recursive: true, force: true });
+    const d1 = (...a) => wr('d1', 'execute', 'emanet', '--local', '--persist-to', dir, ...a);
+    for (const f of ['0001_init', '0002_minutes', '0003_minute_delete', '0004_board', '0005_report']) d1('--file', `migrations/${f}.sql`);
+    d1('--command', `INSERT INTO users(id,username,name,role,unit_id,salt,pass,created_at) VALUES(1,'a','a','user',1,'s','p',0);
+      INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,event_date,status,created_at) VALUES('f',1,1,'n','image/png',1,'h','2026-01-01','approved',0);
+      INSERT INTO minutes(id,unit_id,user_id,meeting_date,status,rev,created_at,updated_at) VALUES('m',1,1,'2026-01-01','approved','r',0,0);
+      INSERT INTO roster(pos,title,name) VALUES(0,'Başkan','Ad'); INSERT INTO settings(k,v) VALUES('google_email','x@example.org')`);
+    d1('--file', 'migrations/0006_orgs.sql');
+    d1('--file', 'migrations/0007_invites.sql');
+    d1('--file', 'migrations/0008_platform.sql');
+    const q = (sqlText) => JSON.parse(d1('--json', '--command', sqlText))[0].results;
+    assert.deepEqual(q('SELECT DISTINCT org_id FROM units UNION SELECT org_id FROM users UNION SELECT org_id FROM files UNION SELECT org_id FROM minutes UNION SELECT org_id FROM roster'), [{ org_id: 1 }]);
+    assert.deepEqual(q('SELECT COUNT(*) n FROM files f JOIN units u ON u.id=f.unit_id'), [{ n: 1 }]);
+    assert.deepEqual(q("SELECT v FROM org_settings WHERE org_id=1 AND k='google_email'"), [{ v: 'x@example.org' }]);
+    assert.deepEqual(q('PRAGMA foreign_key_check'), []);
+    rmSync(dir, { recursive: true, force: true });
+    await new Promise((r) => setTimeout(r, 100));
+  });
   await t('0004 uygulanmamışsa dosya tarafı çalışmaya devam eder', async () => {
     sql('DROP INDEX units_board'); sql('ALTER TABLE units RENAME COLUMN board TO board_off');
     try {
       await admin.ok('/me'); await ali.ok('/me'); await admin.ok('/admin/report'); assert.equal((await ali.init(randomBytes(10), 'once4.jpg')).s, 200);
-    } finally { sql('ALTER TABLE units RENAME COLUMN board_off TO board'); sql('CREATE UNIQUE INDEX units_board ON units(board) WHERE board=1'); }
+    } finally { sql('ALTER TABLE units RENAME COLUMN board_off TO board'); sql('CREATE UNIQUE INDEX units_board ON units(org_id) WHERE board=1'); }
   });
   await t('toplantı tabloları yoksa dosya tarafı çalışmaya devam eder', async () => {
     sql('ALTER TABLE minutes RENAME TO minutes_off');

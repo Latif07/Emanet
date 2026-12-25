@@ -60,7 +60,14 @@ export const cleanName = (s) => {
 };
 export const text = (s, max) => String(s ?? '').trim().slice(0, max);
 
+/**
+ * The organisation a request (or cleanup step) acts for. Signed-in requests run on an env scoped to it;
+ * anything that reaches organisation data without one is a bug and stops here.
+ */
+export const orgOf = (env) => env.ORG || fail(500, 'Kurum belirlenemedi.');
+export const forOrg = (env, org) => ({ ...env, ORG: org });
+
 /** Audit log statement; the caller runs it or puts it in a batch. */
 export const log = (env, user, action, { file, unit, detail = '' } = {}) =>
-  env.DB.prepare('INSERT INTO log(at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?)')
-    .bind(Date.now(), user?.id ?? null, user?.name ?? 'Sistem', action, file?.id ?? null, unit ?? file?.unit_id ?? null, detail || file?.name || '');
+  env.DB.prepare('INSERT INTO log(org_id,at,user_id,user_name,action,file_id,unit_id,detail) VALUES(?,?,?,?,?,?,?,?)')
+    .bind(orgOf(env), Date.now(), user?.id ?? null, user?.name ?? 'Sistem', action, file?.id ?? null, unit ?? file?.unit_id ?? null, detail || file?.name || '');

@@ -1,4 +1,4 @@
-import { fail, seal, unseal } from './util.js';
+import { fail, orgOf, seal, unseal } from './util.js';
 
 // Yalnızca drive.file: uygulama sadece kendi oluşturduğu dosya ve klasörleri görür.
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
@@ -10,9 +10,9 @@ const bases = (env) => ({
   api: env.GOOGLE_API_BASE || 'https://www.googleapis.com',
 });
 
-export const getSetting = async (env, k) => (await env.DB.prepare('SELECT v FROM settings WHERE k=?').bind(k).first())?.v ?? null;
+export const getSetting = async (env, k) => (await env.DB.prepare('SELECT v FROM org_settings WHERE org_id=? AND k=?').bind(orgOf(env), k).first())?.v ?? null;
 export const setSetting = (env, k, v) =>
-  env.DB.prepare('INSERT INTO settings(k,v) VALUES(?1,?2) ON CONFLICT(k) DO UPDATE SET v=?2').bind(k, v).run();
+  env.DB.prepare('INSERT INTO org_settings(org_id,k,v) VALUES(?1,?2,?3) ON CONFLICT(org_id,k) DO UPDATE SET v=?3').bind(orgOf(env), k, v).run();
 
 export const redirectUri = (url) => `${url.origin}/api/google/callback`;
 
@@ -44,11 +44,15 @@ export async function connect(env, url, code) {
   const about = await fetch(`${bases(env).api}/drive/v3/about?fields=user(emailAddress)`, { headers: { authorization: `Bearer ${t.access_token}` } });
   if (!about.ok) fail(502, 'Google Drive açılamadı. Google projesinde Drive API açık mı?');
   const email = (await about.json()).user?.emailAddress || '';
+  // One Google account for one organisation: its holder could otherwise open the other one's files.
+  if (email && await env.DB.prepare("SELECT 1 FROM org_settings WHERE k='google_email' AND v=? AND org_id<>?").bind(email, orgOf(env)).first()) {
+    fail(409, 'Bu Google hesabı başka bir kurumda kullanılıyor. Kurumunuzun kendi hesabını bağlayın.');
+  }
   const old = await getSetting(env, 'google_email');
   // Farklı hesap bağlanırsa eski klasör kimlikleri geçersizdir.
   if (old && old !== email) await env.DB.batch([
-    env.DB.prepare("DELETE FROM settings WHERE k LIKE 'folder:%'"),
-    env.DB.prepare("UPDATE files SET drive_session=NULL WHERE status='uploading'"),
+    env.DB.prepare("DELETE FROM org_settings WHERE org_id=? AND k LIKE 'folder:%'").bind(orgOf(env)),
+    env.DB.prepare("UPDATE files SET drive_session=NULL WHERE org_id=? AND status='uploading'").bind(orgOf(env)),
   ]);
   await setSetting(env, 'google_refresh', await seal(env.APP_SECRET, t.refresh_token));
   await setSetting(env, 'google_access', await seal(env.APP_SECRET, JSON.stringify({ t: t.access_token, exp: Date.now() + (t.expires_in - 120) * 1000 })));
