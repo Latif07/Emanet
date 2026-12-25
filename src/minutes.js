@@ -90,7 +90,7 @@ function readForm(b) {
   }
   const f = { date, attendees: field(b.attendees, LIMITS.attendees, 'Katılanlar'), agenda: field(b.agenda, LIMITS.agenda, 'Gündem'), notes: field(b.notes, LIMITS.notes, 'Notlar'), decisions };
   // only ŞYK minutes keep these; absent (an older page or draft) is not the same as empty
-  f.lesson = b.lesson === undefined ? undefined : field(b.lesson, LIMITS.lesson, 'Rıdvan Dersi');
+  f.lesson = b.lesson === undefined ? undefined : field(b.lesson, LIMITS.lesson, 'Ders');
   f.attendance = b.attendance === undefined ? undefined : rosterRows(b.attendance, true);
   if (!f.attendees && !f.agenda && !f.notes && !decisions.length && !f.attendance?.some((r) => r.mark)) fail(400, 'Tutanak boş.');
   return f;

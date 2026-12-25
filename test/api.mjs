@@ -501,7 +501,7 @@ test('davet: tek kullanımlık, süreli, yalnız kurucu verir; yeni kurum boş v
   assert.equal((await c.j('/join', { body: { ...body, username: 'admin' } })).s, 409);
   await c.ok('/join', { body });
   const me = await c.ok('/me');
-  assert.deepEqual(me.org, { name: 'Yeni Dernek', kind: 'dernek', setupDone: false });
+  assert.deepEqual(me.org, { name: 'Yeni Dernek', kind: 'dernek', setupDone: false, board: 'Yönetim Kurulu', lesson: '' });
   assert.deepEqual(me.units, []);
   assert.equal(me.user.owner, false);
   assert.equal((await c.j('/admin/invites', { body: {} })).s, 403);
@@ -512,4 +512,46 @@ test('davet: tek kullanımlık, süreli, yalnız kurucu verir; yeni kurum boş v
   const old = await w.admin.ok('/admin/invites', { body: {} });
   w.run('UPDATE invites SET expires=1 WHERE used_at IS NULL');
   assert.equal((await w.client().j('/join', { body: { ...body, invite: old.token, username: 'can3' } })).s, 403, 'expired');
+});
+
+test('kurucu: sıfırlama bağlantısı, durdurma ve silme; kurum adları kuruma özel', async () => {
+  const w = await world();
+  const { token } = await w.admin.ok('/admin/invites', { body: {} });
+  const can = w.client();
+  await can.ok('/join', { body: { invite: token, org: 'Dernek', kind: 'dernek', name: 'Can', username: 'can', key: key('c') } });
+  assert.deepEqual([(await can.ok('/me')).org.board, (await can.ok('/me')).org.lesson], ['Yönetim Kurulu', '']);
+  assert.deepEqual([(await w.admin.ok('/me')).org.board, (await w.admin.ok('/me')).org.lesson], ['ŞYK', 'Rıdvan Dersi']);
+  await can.ok('/admin/org', { body: { org: 'Dernek', kind: 'dernek', board: 'YK', lesson: 'Sohbet' } });
+  await can.ok('/admin/org', { body: { org: 'Dernek', kind: 'dernek', setupDone: true } });
+  assert.equal((await can.ok('/me')).org.lesson, 'Sohbet', 'absent labels are kept');
+  assert.equal((await can.j('/admin/org', { body: { org: 'Dernek', board: ' ' } })).s, 400);
+
+  // only the owner
+  for (const [path, o] of [['/admin/platform/orgs'], ['/admin/platform/reset/1', { body: {} }], ['/admin/platform/orgs/1/suspend', { body: { on: true } }]]) {
+    assert.equal((await can.j(path, o)).s, 403, path); assert.equal((await w.ali.j(path, o)).s, 403, path);
+  }
+  const { orgs } = await w.admin.ok('/admin/platform/orgs');
+  const org = orgs.find((o) => o.name === 'Dernek'), canId = org.admins[0].id;
+  assert.equal((await w.admin.j(`/admin/platform/reset/${w.one("SELECT id FROM users WHERE username='ali'").id}`, { body: {} })).s, 404, 'administrators only');
+
+  const link = (await w.admin.ok(`/admin/platform/reset/${canId}`, { body: {} })).token, anon = w.client();
+  assert.deepEqual(await anon.ok('/reset/info', { body: { token: link } }), { s: 200, username: 'can', name: 'Can' });
+  await anon.ok('/reset', { body: { token: link, key: key('yeni') } });
+  assert.equal((await anon.j('/reset', { body: { token: link, key: key('x') } })).s, 403, 'used once');
+  assert.equal((await can.j('/me')).s, 401, 'old sessions end');
+  assert.equal((await can.login('can', 'yeni')).s, 200);
+
+  assert.equal((await w.admin.j('/admin/platform/orgs/1/suspend', { body: { on: true } })).s, 400, 'not the own organisation');
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: true } });
+  assert.equal((await can.j('/me')).s, 401);
+  assert.equal((await can.login('can', 'yeni')).s, 403);
+  assert.equal((await w.admin.j(`/admin/platform/orgs/${org.id}/delete`, { body: {} })).s, 409, 'not before 30 days');
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: false } });
+  assert.equal((await can.login('can', 'yeni')).s, 200);
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/suspend`, { body: { on: true } });
+  w.run('UPDATE orgs SET suspended_at=1 WHERE id=?', org.id);
+  await w.admin.ok(`/admin/platform/orgs/${org.id}/delete`, { body: {} });
+  for (const t of ['users', 'units', 'log', 'org_settings']) assert.equal(w.one(`SELECT COUNT(*) n FROM ${t} WHERE org_id=?`, org.id).n, 0, t);
+  assert.equal(w.one('SELECT COUNT(*) n FROM orgs').n, 1);
+  assert.equal((await w.admin.ok('/me')).units.length, 4);
 });

@@ -27,10 +27,10 @@ export function printView(m, status, org) {
   while (notes.length < 3) notes.push('');
   const top = h('div', { class: 'top' }, logo('toplogo'));
   const head = h('div', { class: 'head' },
-    h('div', { class: 'facts' }, org ? h('p', {}, h('b', {}, org)) : null, h('p', {}, 'Tarih: ', h('b', {}, shortDay(m.date))),
-      m.board ? h('p', {}, `Rıdvan Dersi: ${m.lesson}`) : null,
+    h('div', { class: 'facts' }, org.name ? h('p', {}, h('b', {}, org.name)) : null, h('p', {}, 'Tarih: ', h('b', {}, shortDay(m.date))),
+      m.board && m.lesson ? h('p', {}, `${org.lesson || 'Ders'}: ${m.lesson}`) : null,
       m.status === 'approved' ? null : h('p', { class: 'draft' }, `ONAYLANMAMIŞ (${status})`)),
-    h('h1', {}, `${m.board ? 'ŞYK' : m.unit.toLocaleUpperCase('tr')} TOPLANTI RAPORU`));
+    h('h1', {}, `${m.board ? org.board.toLocaleUpperCase('tr') : m.unit.toLocaleUpperCase('tr')} TOPLANTI RAPORU`));
   const people = h('table', { class: `att ${m.board ? '' : 'plain'}` }, m.board ? cols('no', 'name', 'post', 'tick') : cols('no', 'name'), h('tbody', {}, ...(attendance.length ? attendance : [['']]).map(([name, title, mark], i) =>
     h('tr', {}, cell('no', String(i + 1)), cell('name', name), m.board ? cell('post', title || '') : null, m.board ? cell('tick', mark || '') : null))));
 
@@ -51,11 +51,11 @@ export function printView(m, status, org) {
   return h('div', { class: 'print' }, h('table', { class: 'sheet' }, foot, h('tbody', {}, h('tr', {}, body))), logo('footlogo'));
 }
 
-export async function printMinute(m) {
+export async function printMinute(m, org) {
   // a logo still loading would be missing from the page
   await Promise.all([...document.querySelectorAll('.print img')].map((i) => i.decode().catch(() => {})));
   const title = document.title; // browsers suggest the page title as the PDF file name
-  document.title = `${m.board ? 'ŞYK' : m.unit} Toplantı Raporu ${shortDay(m.date)}`;
+  document.title = `${m.board ? org.board : m.unit} Toplantı Raporu ${shortDay(m.date)}`;
   addEventListener('afterprint', () => { document.title = title; }, { once: true });
   window.print();
 }

@@ -1,5 +1,6 @@
 import { HttpError, cleanName, fail, forOrg, hmac, json, lastEvening, localParts, log, randomHex, sameText, sha256, text } from './util.js';
 import * as drive from './drive.js';
+import { platformRoute } from './platform.js';
 import { deleteLogo, getLogo, getRoster, saveLogo, saveRoster } from './meeting-report.js';
 import { decisionRoute, homeCounts, minuteAdminRoute, minuteRoute, waitingMinutes } from './minutes.js';
 
@@ -16,8 +17,8 @@ async function currentUser(env, req) {
   const c = cookieOf(req);
   if (!c) return null;
   return env.DB.prepare(`SELECT u.id,u.username,u.name,u.title,u.role,u.unit_id,u.must_change,u.org_id,u.owner,n.name unit_name
-    FROM sessions s JOIN users u ON u.id=s.user_id LEFT JOIN units n ON n.id=u.unit_id
-    WHERE s.token=? AND s.expires>? AND u.active=1`).bind(await sha256(c), Date.now()).first();
+    FROM sessions s JOIN users u ON u.id=s.user_id JOIN orgs o ON o.id=u.org_id LEFT JOIN units n ON n.id=u.unit_id
+    WHERE s.token=? AND s.expires>? AND u.active=1 AND o.suspended_at IS NULL`).bind(await sha256(c), Date.now()).first();
 }
 async function startSession(env, url, userId) {
   const t = randomHex();
@@ -40,12 +41,13 @@ async function login(env, req, url, b) {
   const keys = [`u:${username}:${ip}`, `ip:${ip}`];
   const [a, c] = await env.DB.batch(keys.map((k) => env.DB.prepare('SELECT COUNT(*) n FROM login_fails WHERE key=? AND at>?').bind(k, since)));
   if (a.results[0].n >= 6 || c.results[0].n >= 40) fail(429, 'Çok fazla hatalı deneme. 15 dakika sonra tekrar deneyin.');
-  const u = await env.DB.prepare('SELECT id,salt,pass,active FROM users WHERE username=?').bind(username).first();
+  const u = await env.DB.prepare('SELECT u.id,u.salt,u.pass,u.active,o.suspended_at FROM users u JOIN orgs o ON o.id=u.org_id WHERE u.username=?').bind(username).first();
   const got = await passOf(env, u?.salt ?? 'yok', needKey(b.key));
   if (!u || !u.active || !sameText(got, u.pass)) {
     await env.DB.batch(keys.map((k) => env.DB.prepare('INSERT INTO login_fails(key,at) VALUES(?,?)').bind(k, Date.now())));
     fail(401, 'Kullanıcı adı veya şifre yanlış.');
   }
+  if (u.suspended_at) fail(403, 'Kurumunuzun hesabı durduruldu.'); // said only to someone who knows the password
   await env.DB.prepare('DELETE FROM login_fails WHERE key=?').bind(keys[0]).run();
   return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
 }
@@ -75,6 +77,24 @@ async function join(env, url, b) {
   return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
 }
 
+/** A reset link names its account, so that the browser can derive the new password; then it sets it once. */
+async function reset(env, url, b, path) {
+  const hash = await sha256(String(b.token || '')), now = Date.now();
+  const bad = () => fail(403, 'Sıfırlama bağlantısı geçersiz, kullanılmış veya süresi dolmuş.');
+  const r = await env.DB.prepare(`SELECT u.id,u.username,u.name,u.org_id FROM resets r JOIN users u ON u.id=r.user_id JOIN orgs o ON o.id=u.org_id
+    WHERE r.hash=? AND r.used_at IS NULL AND r.expires>? AND u.active=1 AND o.suspended_at IS NULL`).bind(hash, now).first() || bad();
+  if (path === '/reset/info') return json({ username: r.username, name: r.name });
+  const salt = randomHex(16), pass = await passOf(env, salt, needKey(b.key));
+  const claim = await env.DB.prepare('UPDATE resets SET used_at=? WHERE hash=? AND used_at IS NULL').bind(now, hash).run();
+  if (!claim.meta.changes) bad();
+  await env.DB.batch([
+    env.DB.prepare('UPDATE users SET salt=?,pass=?,must_change=0 WHERE id=?').bind(salt, pass, r.id),
+    env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(r.id),
+    log(forOrg(env, r.org_id), r, 'şifresini bağlantıyla yeniledi'),
+  ]);
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, r.id) });
+}
+
 /** For the owner of the installation: a link that lets one new organisation in. */
 async function invite(env, me) {
   if (!me.owner) fail(403, 'Yetkiniz yok.');
@@ -87,8 +107,12 @@ async function invite(env, me) {
 }
 
 async function saveOrg(env, me, b) {
+  // absent is not the same as empty: the setup wizard sends neither label
+  const board = b.board === undefined ? null : text(b.board, 20) || fail(400, 'Kurulun kısa adını yazın.');
+  const lesson = b.lesson === undefined ? null : text(b.lesson, 30);
   await env.DB.batch([
-    env.DB.prepare('UPDATE orgs SET name=?, kind=?, setup_done=MAX(setup_done,?) WHERE id=?').bind(orgName(b), kindOf(b), b.setupDone === true ? 1 : 0, env.ORG),
+    env.DB.prepare('UPDATE orgs SET name=?, kind=?, setup_done=MAX(setup_done,?), board_label=COALESCE(?,board_label), lesson_label=COALESCE(?,lesson_label) WHERE id=?')
+      .bind(orgName(b), kindOf(b), b.setupDone === true ? 1 : 0, board, lesson, env.ORG),
     log(env, me, 'kurum bilgisini düzenledi', { detail: text(b.org, 80) }),
   ]);
   return json({ ok: true });
@@ -411,10 +435,10 @@ async function admin(env, me, req, url, path, b) {
     if (!text(b.name, 40)) fail(400, 'Birim adı yazın.');
     if (x[1]) {
       const unit = await env.DB.prepare('SELECT * FROM units WHERE id=? AND org_id=?').bind(+x[1], env.ORG).first() || fail(404, 'Birim bulunamadı.');
-      if (unit.board) fail(403, 'ŞYK birim olarak değiştirilemez.');
+      if (unit.board) fail(403, 'Yönetim kurulu birim olarak değiştirilemez.');
     }
     const same = await env.DB.prepare('SELECT * FROM units WHERE org_id=? AND name=? AND id<>?').bind(env.ORG, name, +x[1] || 0).first();
-    if (same) fail(409, same.board ? 'Bu ad ŞYK için ayrılmış.' : 'Bu birim zaten var.');
+    if (same) fail(409, same.board ? 'Bu ad yönetim kurulu için ayrılmış.' : 'Bu birim zaten var.');
     if (x[1] && b.active === false && await env.DB.prepare('SELECT 1 FROM users WHERE unit_id=? AND active=1').bind(+x[1]).first()) fail(409, 'Bu birimde açık hesap var. Önce kullanıcıları başka birime alın veya kapatın.');
     await env.DB.batch([
       x[1] ? env.DB.prepare('UPDATE units SET name=?,active=? WHERE id=?').bind(name, b.active === false ? 0 : 1, +x[1]) : env.DB.prepare('INSERT INTO units(org_id,name) VALUES(?,?)').bind(env.ORG, name),
@@ -422,6 +446,7 @@ async function admin(env, me, req, url, path, b) {
     ]);
     return json({ ok: true });
   }
+  if (path.startsWith('/platform/')) return platformRoute(env, me, m, path.slice(9), b);
   if (m === 'POST' && path === '/org') return saveOrg(env, me, b);
   if (m === 'POST' && path === '/invites') return invite(env, me);
   if (m === 'POST' && path === '/google/start') {
@@ -457,6 +482,7 @@ async function route(req, env, url) {
   }
   if (m === 'POST' && path === '/login') return login(env, req, url, b);
   if (m === 'POST' && path === '/join') return join(env, url, b);
+  if (m === 'POST' && (path === '/reset' || path === '/reset/info')) return reset(env, url, b, path);
 
   const me = await currentUser(env, req);
   if (!me) fail(401, 'Oturum açın.');
@@ -464,10 +490,10 @@ async function route(req, env, url) {
   if (m === 'GET' && path === '/me') {
     const { results } = await env.DB.prepare('SELECT * FROM units WHERE org_id=? ORDER BY id').bind(env.ORG).all();
     const admin = me.role === 'admin', board = results.find((u) => u.board);
-    const org = await env.DB.prepare('SELECT name,kind,setup_done FROM orgs WHERE id=?').bind(env.ORG).first();
+    const org = await env.DB.prepare('SELECT name,kind,setup_done,board_label,lesson_label FROM orgs WHERE id=?').bind(env.ORG).first();
     // Everyone needs the unit names to say which unit a decision is for.
     const units = results.filter((u) => !u.board && (admin || u.active)).map(({ id, name, active }) => ({ id, name, active }));
-    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change, owner: !!me.owner }, org: { name: org.name, kind: org.kind, setupDone: !!org.setup_done }, units, board: admin && board ? { id: board.id, name: board.name } : null, today: localParts(Date.now(), env.TIMEZONE).date });
+    return json({ user: { id: me.id, name: me.name, username: me.username, title: me.title, role: me.role, unit: me.unit_name, unitId: me.unit_id, mustChange: !!me.must_change, owner: !!me.owner }, org: { name: org.name, kind: org.kind, setupDone: !!org.setup_done, board: org.board_label, lesson: org.lesson_label }, units, board: admin && board ? { id: board.id, name: board.name } : null, today: localParts(Date.now(), env.TIMEZONE).date });
   }
   if (m === 'POST' && path === '/logout') {
     await env.DB.prepare('DELETE FROM sessions WHERE token=?').bind(await sha256(cookieOf(req))).run();
@@ -546,7 +572,7 @@ async function route(req, env, url) {
 async function cleanup(env) {
   const now = Date.now();
   // Small batch: the free plan limits subrequests and queries per run; the rest follows next hour.
-  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_waiting=1 AND
+  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_waiting=1 AND org_id IN (SELECT id FROM orgs WHERE suspended_at IS NULL) AND
     (status IN ('rejected','expired') OR (status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?))
     ORDER BY RANDOM() LIMIT 7`).bind(now - keepMs(env), now - 5 * DAY).all();
   for (const f of results) {
@@ -564,6 +590,7 @@ async function cleanup(env) {
   await env.DB.batch([
     env.DB.prepare('DELETE FROM sessions WHERE expires<?').bind(now),
     env.DB.prepare('DELETE FROM login_fails WHERE at<?').bind(now - DAY),
+    env.DB.prepare('DELETE FROM resets WHERE expires<?').bind(now),
   ]);
 }
 

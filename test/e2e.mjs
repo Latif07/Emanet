@@ -457,6 +457,7 @@ try {
       INSERT INTO roster(pos,title,name) VALUES(0,'Başkan','Ad'); INSERT INTO settings(k,v) VALUES('google_email','x@example.org')`);
     d1('--file', 'migrations/0006_orgs.sql');
     d1('--file', 'migrations/0007_invites.sql');
+    d1('--file', 'migrations/0008_platform.sql');
     const q = (sqlText) => JSON.parse(d1('--json', '--command', sqlText))[0].results;
     assert.deepEqual(q('SELECT DISTINCT org_id FROM units UNION SELECT org_id FROM users UNION SELECT org_id FROM files UNION SELECT org_id FROM minutes UNION SELECT org_id FROM roster'), [{ org_id: 1 }]);
     assert.deepEqual(q('SELECT COUNT(*) n FROM files f JOIN units u ON u.id=f.unit_id'), [{ n: 1 }]);

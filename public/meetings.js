@@ -108,7 +108,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         try { await call(`/admin/minutes/${id}/approve`, { body: { rev: m.rev } }); toast('Tutanak onaylandı.'); } catch (err) { toast(err.message); }
         again();
       } }, icon('check'), 'Onayla'), h('button', { class: 'btn bad grow', onclick: () => rejectDialog(m, again) }, 'Geri çevir')) : null,
-      section('Rıdvan Dersi', m.lesson),
+      section(S.org.lesson || 'Ders', m.lesson),
       section('Yoklama', m.attendance.filter((r) => r.name).map((r) => `${{ y: '✓', n: '-', '': '·' }[r.mark]} ${r.name}${r.title ? ` (${r.title})` : ''}`).join('\n')),
       section(m.attendance.length ? 'Misafirler' : 'Katılanlar', m.attendees), section('Gündem', m.agenda), section('Notlar', m.notes),
       m.decisions.length ? h('h2', {}, 'Kararlar') : null,
@@ -117,13 +117,13 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         h('span', { class: `tag ${d.done ? 'approved' : 'pending'}` }, d.done ? 'Yapıldı' : 'Açık')),
         m.canMark ? markButton(d, again) : null)),
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
-      h('button', { class: 'btn', onclick: () => printMinute(m) }, 'PDF / Yazdır'),
+      h('button', { class: 'btn', onclick: () => printMinute(m, S.org) }, 'PDF / Yazdır'),
       isAdmin() ? h('button', { class: 'btn bad', onclick: async () => {
         const yes = await choose('Tutanak silinsin mi?', 'Tutanak ve kararları kimse göremez.', [[true, 'Sil', 'bad'], [false, 'Vazgeç']]);
         if (!yes) return;
         try { await call(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } }); dropDraft(id); toast('Tutanak silindi.'); go('minutes', null, { replace: true }); } catch (err) { toast(err.message); again(); }
       } }, 'Tutanağı sil') : null,
-      printView(m, STATUS[m.status], S.org?.name),
+      printView(m, STATUS[m.status], S.org),
     ];
   }
   function rejectDialog(m, done) {
@@ -231,7 +231,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         isAdmin() ? question(null, 'Birim') : h('p', { class: 'soft' }, `Birim: ${unitName()}`),
         isAdmin() ? leadPicker(picker('Birim', units.map((u) => [u.id, u.name]), +draft.unit, (v) => { draft.unit = v; save(); setTimeout(draw); return v; })) : null,
         h('label', {}, 'Toplantı tarihi', bind(draft, 'date', h('input', { type: 'date', required: true, max: S.today, value: draft.date }))),
-        ...(isBoard() ? [h('label', {}, 'Rıdvan Dersi (isteğe bağlı)', bind(draft, 'lesson', h('input', { maxlength: 200, value: draft.lesson }))), ...attendanceList()] : []),
+        ...(isBoard() ? [S.org.lesson ? h('label', {}, `${S.org.lesson} (isteğe bağlı)`, bind(draft, 'lesson', h('input', { maxlength: 200, value: draft.lesson }))) : null, ...attendanceList()].filter(Boolean) : []),
         h('label', {}, isBoard() && draft.attendance.length ? 'Misafirler (isteğe bağlı, her satıra bir kişi)' : 'Katılanlar (her satıra bir kişi)', area('attendees', 3000, isBoard() && draft.attendance.length ? 2 : 6))];
     }
     function attendanceList() {
@@ -277,7 +277,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       unit.body.append(unitBox); showUnit();
 
       // everybody on the people list, then whoever else was written as attending; for ŞYK the board itself too
-      const names = [...new Set([...(isBoard() ? ['ŞYK'] : []), ...people(roster || []).map((r) => r.name), ...draft.attendance.map((r) => r.name), ...lines(draft.attendees).map((x) => x.slice(0, 80))])];
+      const names = [...new Set([...(isBoard() ? [S.org.board] : []), ...people(roster || []).map((r) => r.name), ...draft.attendance.map((r) => r.name), ...lines(draft.attendees).map((x) => x.slice(0, 80))])];
       const owner = fold('Kim yapacak');
       let typing = lines(d.owner).some((n) => !names.includes(n));
       function drawOwner() {
@@ -345,7 +345,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         h('p', { class: `text ${content ? '' : 'soft'}` }, content || 'Boş'));
       return [h('h1', {}, 'Gözden geçirin'),
         part('Toplantı', [unitName() && `Birim: ${unitName()}`, draft.date && `Tarih: ${day(draft.date)}`].filter(Boolean).join('\n'), 1),
-        ...(isBoard() ? [part('Rıdvan Dersi', draft.lesson.trim(), 1),
+        ...(isBoard() ? [S.org.lesson ? part(S.org.lesson, draft.lesson.trim(), 1) : null,
           part('Yoklama', [['y', 'Geldi'], ['n', 'Gelmedi']].map(([m, label]) => { const r = draft.attendance.filter((x) => x.mark === m); return r.length ? `${label} (${r.length}): ${r.map(named).join(', ')}` : ''; }).filter(Boolean).join('\n'), 1)] : []),
         part(isBoard() && draft.attendance.length ? 'Misafirler' : 'Katılanlar', draft.attendees.trim(), 1),
         part('Gündem', draft.agenda.trim(), 2),

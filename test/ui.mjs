@@ -501,6 +501,18 @@ try {
     assert.equal(count("roster WHERE org_id=2"), 2);
     await tile('Kararlar'); await seen('Açık karar yok.');
   });
+  await t('kurucu: kurumlar, şifre sıfırlama bağlantısı, durdurma; kurum bilgisi', async () => {
+    await as('yonetici'); await line('Rapor ve yönetim'); await line('Kurum bilgisi');
+    await field('Cami, dernek veya kurum adı', 'Deneme Camisi'); await btn('Kaydet').click(); await toast('Kaydedildi.');
+    await line('Kurumlar'); await head('Kurumlar');
+    const other = page.locator('section.card', { has: page.getByRole('heading', { name: 'Deneme Derneği' }) });
+    await btn('Yeni Yönetici: şifre sıfırla', other).click(); await inDialog('Bağlantı oluştur').click();
+    const link = (await dialog().locator('pre.secret').textContent()).trim(); await inDialog('Kapat').click();
+    await btn('Durdur', other).click(); await inDialog('Durdur').click(); await toast('Kurum durduruldu.'); await btn('Yeniden aç', other).click(); await toast('Kurum yeniden açıldı.');
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await head('Yeni şifre');
+    await field('Yeni şifre (en az 8 karakter)', 'baska-sifre-1'); await field('Yeni şifre, tekrar', 'baska-sifre-1'); await btn('Şifreyi kaydet').click(); await head('Merhaba');
+    await context.clearCookies(); await page.goto('about:blank'); await page.goto(link); await seen('süresi dolmuş');
+  });
   console.log(`\n${n} tarayıcı testi geçti`);
 } catch (e) {
   console.error(e); console.error('page errors:', errors);

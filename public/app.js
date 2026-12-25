@@ -5,7 +5,7 @@ import { meetingPages } from './meetings.js';
 const app = document.getElementById('app');
 const S = { me: null, org: null, units: [], board: null, today: '', over: null };
 const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write'];
-const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings', 'roster', 'logo', 'org', 'wizard'];
+const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings', 'roster', 'logo', 'org', 'wizard', 'orgs'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
 const uploader = new Uploader(() => { drawQueue(); drawUploadNote(); });
@@ -39,6 +39,14 @@ function setupPage() {
 const KINDS = [['cami', 'Cami'], ['dernek', 'Dernek'], ['kurum', 'Kurum']];
 const kindSelect = (current) => h('label', {}, 'Türü', h('select', { name: 'kind' }, ...KINDS.map(([v, l]) => h('option', { value: v, selected: v === current }, l))));
 const orgField = (value = '') => field('Cami, dernek veya kurum adı', { name: 'org', required: true, maxlength: 80, value });
+async function resetPage(token) {
+  let who;
+  try { who = await call('/reset/info', { body: { token } }); } catch (e) { return gate('Emanet', e.message, h('button', { class: 'btn main', onclick: () => { history.replaceState(null, '', '/'); start(); } }, 'Giriş ekranı')); }
+  gate('Yeni şifre', `${who.name} (${who.username})`, form([newPass('p', 'Yeni şifre (en az 8 karakter)'), newPass('p2', 'Yeni şifre, tekrar')], 'Şifreyi kaydet', async (v) => {
+    if (v.p !== v.p2) throw new Error('Yeni şifreler aynı değil.');
+    await call('/reset', { body: { token, key: await deriveKey(who.username, v.p) } }); history.replaceState(null, '', '/'); await start();
+  }));
+}
 function joinPage(invite) {
   gate('Emanet', 'Kurumunuz için hesap açın', form([
     orgField(), kindSelect('cami'), field('Adınız soyadınız', { name: 'name', required: true, autocomplete: 'name' }), userField(), newPass('p', 'Şifre (en az 8 karakter)'),
@@ -96,6 +104,8 @@ async function start() {
     if (e.status !== 401) return gate('Bağlanılamadı', e.message, h('button', { class: 'btn main', onclick: start }, 'Tekrar dene'));
     const invite = /^#davet=([a-f0-9]{64})$/.exec(location.hash)?.[1];
     if (invite) return joinPage(invite);
+    const reset = /^#sifre=([a-f0-9]{64})$/.exec(location.hash)?.[1];
+    if (reset) return resetPage(reset);
     return (await call('/setup')).needed ? setupPage() : loginPage();
   }
   // Someone else signing in on the same page (expired session) must not inherit cached screens or the upload queue
@@ -133,7 +143,7 @@ async function render() {
     if (isAdmin()) S.over = await call('/admin/overview');
     if (!alive()) return;
     const pages = { home: homePage, upload: uploadPage, archive: archivePage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage,
-      users: usersPage, units: unitsPage, roster: rosterPage, logo: logoPage, org: orgPage, wizard: wizardPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
+      users: usersPage, units: unitsPage, roster: rosterPage, logo: logoPage, org: orgPage, orgs: orgsPage, wizard: wizardPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
     const page = await pages[tab](arg, alive);
     if (alive()) main.replaceChildren(...page.filter(Boolean));
   } catch (e) {
@@ -143,7 +153,7 @@ async function render() {
 }
 // The second way out of a screen, next to "Ana sayfa".
 const UP = { files: ['archive', 'Arşiv'], minutes: ['archive', 'Arşiv'], minute: ['minutes', 'Tutanaklar'],
-  report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'], roster: ['manage', 'Yönetim'], logo: ['manage', 'Yönetim'], org: ['manage', 'Yönetim'] };
+  report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'], roster: ['manage', 'Yönetim'], logo: ['manage', 'Yönetim'], org: ['manage', 'Yönetim'], orgs: ['manage', 'Yönetim'] };
 function drawShell() {
   if (cur.tab === 'home') return app.replaceChildren(main);
   const up = UP[cur.tab];
@@ -361,6 +371,7 @@ async function managePage() {
   return [h('h1', {}, 'Rapor ve yönetim'),
     row('pencil', 'Kurum bilgisi', () => go('org'), { sub: S.org.name || 'Cami veya dernek adı', cls: 'big' }),
     S.me.owner ? row('plus', 'Kurum davet et', inviteDialog, { sub: 'Başka cami veya dernek için bağlantı', cls: 'big' }) : null,
+    S.me.owner ? row('folder', 'Kurumlar', () => go('orgs'), { sub: 'Şifre sıfırlama, durdurma', cls: 'big' }) : null,
     row('file', 'Birim raporu', () => go('report'), { sub: 'Aylara göre dosya sayısı', cls: 'big' }),
     row('user', 'Kullanıcılar', () => go('users'), { sub: 'Hesaplar ve şifreler', cls: 'big' }),
     row('sliders', 'Birimler', () => go('units'), { sub: 'Birim ekle, düzenle', cls: 'big' }),
@@ -372,16 +383,42 @@ async function managePage() {
 }
 async function orgPage() {
   return [h('h1', {}, 'Kurum bilgisi'), h('p', { class: 'soft' }, 'Bu ad ana sayfada ve toplantı raporunda görünür.'),
-    form([orgField(S.org.name), kindSelect(S.org.kind)], 'Kaydet', async (v) => {
-      await call('/admin/org', { body: v }); S.org = { ...S.org, name: v.org.trim(), kind: v.kind }; toast('Kaydedildi.'); go('manage');
+    form([orgField(S.org.name), kindSelect(S.org.kind),
+      field('Yönetim kurulunun kısa adı', { name: 'board', required: true, maxlength: 20, value: S.org.board }),
+      field('Toplantıdaki dersin adı (yoksa boş bırakın)', { name: 'lesson', maxlength: 30, value: S.org.lesson })], 'Kaydet', async (v) => {
+      await call('/admin/org', { body: v }); S.org = { ...S.org, name: v.org.trim(), kind: v.kind, board: v.board.trim(), lesson: v.lesson.trim() }; toast('Kaydedildi.'); go('manage');
     })];
+}
+async function orgsPage() {
+  const { orgs } = await call('/admin/platform/orgs');
+  const act = async (path, body, done) => { try { await call('/admin/platform' + path, { body }); toast(done); go('orgs'); } catch (e) { toast(e.message); } };
+  const link = async (u) => {
+    if (!await ask(`${u.name} için şifre sıfırlama bağlantısı oluşturulsun mu?`, 'Bağlantı oluştur')) return;
+    try {
+      const { token } = await call(`/admin/platform/reset/${u.id}`, { body: {} });
+      showLink('Sıfırlama bağlantısı', `Yalnız ${u.name} kişisine gönderin. Bir kez kullanılır, 24 saat geçerli.`, `${location.origin}/#sifre=${token}`);
+    } catch (e) { toast(e.message); }
+  };
+  return [h('h1', {}, 'Kurumlar'), ...orgs.map((o) => h('section', { class: 'card' },
+    h('h2', {}, o.name || 'Adsız'), o.suspended ? h('span', { class: 'tag bad' }, 'Durduruldu') : null,
+    ...o.admins.filter((u) => u.id !== S.me.id).map((u) => h('button', { type: 'button', class: 'btn', onclick: () => link(u) }, `${u.name}: şifre sıfırla`)),
+    o.admins.some((u) => u.id === S.me.id) ? h('p', { class: 'soft' }, 'Sizin kurumunuz') : h('button', { type: 'button', class: 'btn bad', onclick: async () => {
+      if (!o.suspended && !await ask(`${o.name} durdurulsun mu? Kullanıcıları giriş yapamaz.`, 'Durdur')) return;
+      act(`/orgs/${o.id}/suspend`, { on: !o.suspended }, o.suspended ? 'Kurum yeniden açıldı.' : 'Kurum durduruldu.');
+    } }, o.suspended ? 'Yeniden aç' : 'Durdur'),
+    o.deletable ? h('button', { type: 'button', class: 'btn bad', onclick: async () => {
+      if (await ask(`${o.name} ve bütün kayıtları kalıcı olarak silinsin mi? Geri alınamaz. Drive'daki dosyalar kurumda kalır.`, 'Kalıcı olarak sil')) act(`/orgs/${o.id}/delete`, {}, 'Kurum silindi.');
+    } }, 'Kurumu sil') : null))];
+}
+function showLink(title, help, link) {
+  const d = modal(h('h2', {}, title), h('p', { class: 'soft' }, help), h('pre', { class: 'secret' }, link),
+    h('button', { class: 'btn main', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Kopyalandı.'); } catch { toast('Kopyalanamadı. Bağlantıyı elle seçin.'); } } }, 'Kopyala'),
+    h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'));
 }
 async function inviteDialog() {
   try {
-    const { token } = await call('/admin/invites', { body: {} }), link = `${location.origin}/#davet=${token}`;
-    const d = modal(h('h2', {}, 'Davet bağlantısı'), h('p', { class: 'soft' }, 'Bir kurum, bir kez kullanabilir. 7 gün geçerli. Yalnız davet ettiğiniz kişiye gönderin.'), h('pre', { class: 'secret' }, link),
-      h('button', { class: 'btn main', onclick: async () => { try { await navigator.clipboard.writeText(link); toast('Kopyalandı.'); } catch { toast('Kopyalanamadı. Bağlantıyı elle seçin.'); } } }, 'Kopyala'),
-      h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'));
+    const { token } = await call('/admin/invites', { body: {} });
+    showLink('Davet bağlantısı', 'Bir kurum, bir kez kullanabilir. 7 gün geçerli. Yalnız davet ettiğiniz kişiye gönderin.', `${location.origin}/#davet=${token}`);
   } catch (e) { toast(e.message); }
 }
 
@@ -473,7 +510,7 @@ async function rosterPage() {
     rows[i] ? h('button', { class: 'btn bad', onclick: async () => { if (await ask('Bu kişi listeden çıkarılsın mı?', 'Listeden çıkar')) { d.close(); save(rows.filter((_, n) => n !== i)); } } }, 'Listeden çıkar') : null,
     h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
   };
-  return [h('h1', {}, 'Kişiler'), h('p', { class: 'soft' }, 'ŞYK yoklaması ve toplantı raporu bu sırayla çıkar. Değişiklik eski tutanakları değiştirmez.'),
+  return [h('h1', {}, 'Kişiler'), h('p', { class: 'soft' }, `${S.org.board} yoklaması ve toplantı raporu bu sırayla çıkar. Değişiklik eski tutanakları değiştirmez.`),
     h('button', { class: 'btn main', onclick: () => edit(rows.length) }, icon('plus'), 'Kişi ekle'),
     rows.length ? h('div', { class: 'list' }, ...rows.map((r, i) => h('button', { class: 'item', onclick: () => edit(i) }, h('span', { class: 'body' }, h('b', {}, r.name || 'Adı eksik'), r.title ? h('span', { class: 'meta' }, r.title) : null), h('span', { class: 'link' }, 'Değiştir'))))
       : h('p', { class: 'empty' }, 'Henüz kişi yok.')];
