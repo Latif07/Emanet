@@ -6,7 +6,7 @@
  * The board (units.board) is the unit of the minutes that concern everyone. No account belongs to it,
  * so only admins read those in full. A decision may name its own unit (decisions.unit_id).
  */
-import { fail, json, localParts, log, randomHex, text } from './util.js';
+import { fail, json, localParts, log, orgOf, randomHex, text } from './util.js';
 import { rosterRows } from './meeting-report.js';
 
 const LIMITS = { attendees: 3000, agenda: 5000, notes: 10000, decision: 1000, owner: 80, owners: 10, lesson: 200, decisions: 50 };
@@ -25,7 +25,7 @@ const SELECT = `SELECT m.*, u.name user_name, n.name unit_name, n.board, a.name 
   FROM minutes m JOIN users u ON u.id=m.user_id JOIN units n ON n.id=m.unit_id LEFT JOIN users a ON a.id=m.decided_by`;
 
 async function minuteFor(env, user, id) {
-  const m = await env.DB.prepare(`${SELECT} WHERE m.id=? AND m.deleted_at IS NULL`).bind(id).first();
+  const m = await env.DB.prepare(`${SELECT} WHERE m.id=? AND m.org_id=? AND m.deleted_at IS NULL`).bind(id, orgOf(env)).first();
   // A minute you may not read looks like it does not exist.
   if (!m || !canRead(user, m)) fail(404, 'Tutanak bulunamadı.');
   return m;
@@ -40,7 +40,7 @@ const summary = (m) => ({
 
 async function list(env, user, q) {
   const mine = isAdmin(user) ? '1' : "((m.user_id=?1 AND m.status<>'approved') OR (m.status='approved' AND m.unit_id=?2))";
-  const where = `m.deleted_at IS NULL AND ${mine}`;
+  const where = `m.org_id=${Math.floor(orgOf(env))} AND m.deleted_at IS NULL AND ${mine}`;
   const args = isAdmin(user) ? [] : [user.id, user.unit_id];
   const skip = Math.max(0, +q.get('skip') || 0);
   const { results } = await env.DB.prepare(`SELECT m.id,m.meeting_date,m.unit_id,m.status,m.reject_reason,substr(m.agenda,1,120) agenda,u.name user_name,n.name unit_name
@@ -107,7 +107,7 @@ const boardFields = (unit, f, m) => !unit.board ? ['', ''] : [
  * A decision may be for any open unit (never the board), or keep the one it already had.
  */
 async function unitsFor(env, user, wanted, current, decisions, old = []) {
-  const units = new Map((await env.DB.prepare('SELECT * FROM units').all()).results.map((u) => [u.id, u]));
+  const units = new Map((await env.DB.prepare('SELECT * FROM units WHERE org_id=?').bind(orgOf(env)).all()).results.map((u) => [u.id, u]));
   const id = Number(wanted) || current || (isAdmin(user) ? 0 : user.unit_id);
   if (!isAdmin(user) && id !== user.unit_id) fail(403, 'Yalnız kendi biriminiz için tutanak yazabilirsiniz.');
   const unit = units.get(id);
@@ -151,8 +151,8 @@ async function create(env, user, b) {
   const unit = chosen.id, [attendance, lesson] = boardFields(chosen, f);
   if (f.date > localParts(now, env.TIMEZONE).date) fail(400, 'Toplantı tarihi ileride olamaz.');
   const [ins] = await env.DB.batch([
-    env.DB.prepare(`INSERT INTO minutes(id,unit_id,user_id,meeting_date,attendees,agenda,notes,attendance,lesson,status,rev,created_at,updated_at)
-      VALUES(?,?,?,?,?,?,?,?,?,'pending',?,?,?) ON CONFLICT(id) DO NOTHING`).bind(id, unit, user.id, f.date, f.attendees, f.agenda, f.notes, attendance, lesson, rev, now, now),
+    env.DB.prepare(`INSERT INTO minutes(org_id,id,unit_id,user_id,meeting_date,attendees,agenda,notes,attendance,lesson,status,rev,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?,?,?,'pending',?,?,?) ON CONFLICT(id) DO NOTHING`).bind(orgOf(env), id, unit, user.id, f.date, f.attendees, f.agenda, f.notes, attendance, lesson, rev, now, now),
     ...writeDecisions(env, user, id, rev, f.decisions, []),
   ]);
   // The id comes from the phone's draft, so a retry after a lost answer cannot create a second copy.
@@ -214,7 +214,7 @@ export async function minuteAdminRoute(env, user, id, action, b) {
 
 // Part of the admin overview that the files screens need too: a database that has not had
 // migration 0002 applied yet must not take those screens down.
-export const waitingMinutes = (env) => env.DB.prepare("SELECT COUNT(*) n FROM minutes WHERE status='pending' AND deleted_at IS NULL").first()
+export const waitingMinutes = (env) => env.DB.prepare("SELECT COUNT(*) n FROM minutes WHERE org_id=? AND status='pending' AND deleted_at IS NULL").bind(orgOf(env)).first()
   .then((r) => r.n, (e) => (console.error('minutes', e.message), 0));
 
 /** The unit a decision is shown under: its own, else the minute's. */
@@ -224,11 +224,11 @@ const canMark = (user, d) => sameUnit(user, d) || d.own_unit === user.unit_id;
 
 async function decisionList(env, user, q) {
   const done = q.get('status') === 'done';
-  const where = ["m.status='approved'", 'm.deleted_at IS NULL', 'd.done=?'], args = [done ? 1 : 0];
+  const where = ['m.org_id=?', "m.status='approved'", 'm.deleted_at IS NULL', 'd.done=?'], args = [orgOf(env), done ? 1 : 0];
   const word = fold(text(q.get('q'), 60));
   if (word) {
     // Search covers only what this list shows: decision text, responsible person and unit name.
-    const { results } = await env.DB.prepare('SELECT id,name FROM units').all();
+    const { results } = await env.DB.prepare('SELECT id,name FROM units WHERE org_id=?').bind(orgOf(env)).all();
     const units = results.filter((u) => fold(u.name).includes(word)).map((u) => +u.id);
     // instr, not LIKE: D1 refuses LIKE patterns over 50 bytes, which Turkish text reaches quickly
     where.push(`(instr(d.search, ?)>0${units.length ? ` OR ${UNIT_OF} IN (${units.join(',')})` : ''})`);
@@ -252,7 +252,7 @@ async function decisionList(env, user, q) {
 
 async function mark(env, user, id, done) {
   if (typeof done !== 'boolean') fail(400, 'Geçersiz istek.');
-  const d = await env.DB.prepare("SELECT d.done,d.text,d.minute_id,d.unit_id own_unit,m.unit_id FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.id=? AND m.status='approved' AND m.deleted_at IS NULL").bind(id).first() || fail(404, 'Karar bulunamadı.');
+  const d = await env.DB.prepare("SELECT d.done,d.text,d.minute_id,d.unit_id own_unit,m.unit_id FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.id=? AND m.org_id=? AND m.status='approved' AND m.deleted_at IS NULL").bind(id, orgOf(env)).first() || fail(404, 'Karar bulunamadı.');
   if (!canMark(user, d)) fail(403, 'Bu kararı yalnız ilgili birim veya yönetici işaretleyebilir.');
   if (!!d.done === done) return json({ ok: true });
   await env.DB.batch([
@@ -267,10 +267,10 @@ async function mark(env, user, id, done) {
 /** Counts for the home screen: open decisions (every account sees them) and the overdue ones shown under the user's unit. */
 export async function homeCounts(env, user) {
   const today = localParts(Date.now(), env.TIMEZONE).date;
-  const unit = isAdmin(user) ? '' : ` AND ${UNIT_OF}=?2`;
+  const unit = isAdmin(user) ? '' : ` AND ${UNIT_OF}=?3`;
   const r = await env.DB.prepare(`SELECT COUNT(*) open, SUM(d.due<>'' AND d.due<?1${unit}) overdue
-    FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE d.done=0 AND m.status='approved' AND m.deleted_at IS NULL`)
-    .bind(today, ...(isAdmin(user) ? [] : [user.unit_id])).first();
+    FROM decisions d JOIN minutes m ON m.id=d.minute_id WHERE m.org_id=?2 AND d.done=0 AND m.status='approved' AND m.deleted_at IS NULL`)
+    .bind(today, orgOf(env), ...(isAdmin(user) ? [] : [user.unit_id])).first();
   return json({ open: r.open, overdue: r.overdue || 0 });
 }
 

@@ -281,14 +281,14 @@ try {
     await page.locator('.item', { hasText: 'ses.mp3' }).click(); await seen('Onaylayan: Yönetici Deneme'); await inDialog('Kapat').click();
     await page.locator('.item', { hasText: 'gezi.mp4' }).click(); await seen('Sebep: Bulanık'); assert.equal(await dialog().getByRole('link', { name: 'İndir' }).count(), 0); await inDialog('Kapat').click();
     const row = db.prepare("SELECT * FROM files WHERE name='ses.mp3'").get();
-    for (let i = 0; i < 65; i++) sql("INSERT INTO files(id,unit_id,user_id,name,mime,size,hash,note,event_date,status,in_waiting,created_at) VALUES(?,?,?,?,?,?,?,?,?,'approved',0,?)", `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`, row.unit_id, row.user_id, 'eski-' + i, 'text/plain', 2 ** 31, 'h', '', '2025-01-01', i);
+    for (let i = 0; i < 65; i++) sql("INSERT INTO files(org_id,id,unit_id,user_id,name,mime,size,hash,note,event_date,status,in_waiting,created_at) VALUES(1,?,?,?,?,?,?,?,?,?,'approved',0,?)", `00000000-0000-0000-0000-${String(i).padStart(12, '0')}`, row.unit_id, row.user_id, 'eski-' + i, 'text/plain', 2 ** 31, 'h', '', '2025-01-01', i);
     await page.reload(); await btn('Daha fazla göster').click(); await seen('eski-0'); await seen('2 GB');
   });
 
   await t('rapor, kayıt defteri, bekleme alanı', async () => {
     await manage('Birim raporu'); await head('Birim raporu'); await seen('Bu ay dosya göndermeyen');
     await page.getByLabel('Yıl').selectOption('2025'); await page.getByText('Bu ay dosya göndermeyen').waitFor({ state: 'detached' });
-    for (let i = 0; i < 90; i++) sql("INSERT INTO log(at,user_name,action,detail) VALUES(?,'Sistem','deneme',?)", Date.now(), 'kayıt ' + i);
+    for (let i = 0; i < 90; i++) sql("INSERT INTO log(org_id,at,user_name,action,detail) VALUES(1,?,'Sistem','deneme',?)", Date.now(), 'kayıt ' + i);
     await manage('Kayıt defteri'); await head('Kayıt defteri'); const before = await page.locator('.list .item').count();
     await btn('Daha eskileri göster').click(); await page.waitForFunction((n) => document.querySelectorAll('.list .item').length > n, before);
     await manage('Google Drive'); await seen('Bekleme alanı'); await seen('dolu, sınır');
@@ -447,7 +447,7 @@ try {
 
   await t('uzun tutanak listesi sayfa sayfa gelir', async () => {
     const m = minute('Ali gündemi');
-    for (let i = 0; i < 65; i++) sql("INSERT INTO minutes(id,unit_id,user_id,meeting_date,agenda,status,rev,created_at,updated_at) VALUES(?,?,?,'2025-01-01','eski',?,'r',0,0)", `10000000-0000-0000-0000-${String(i).padStart(12, '0')}`, m.unit_id, m.user_id, 'approved');
+    for (let i = 0; i < 65; i++) sql("INSERT INTO minutes(org_id,id,unit_id,user_id,meeting_date,agenda,status,rev,created_at,updated_at) VALUES(1,?,?,?,'2025-01-01','eski',?,'r',0,0)", `10000000-0000-0000-0000-${String(i).padStart(12, '0')}`, m.unit_id, m.user_id, 'approved');
     await page.reload(); await head('Tutanaklar'); const before = await page.locator('.list .item').count();
     await btn('Daha fazla göster').click(); await page.waitForFunction((n) => document.querySelectorAll('.list .item').length > n, before);
     await page.locator('.bar .pill', { hasText: 'Arşiv' }).click(); await head('Arşiv');

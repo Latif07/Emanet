@@ -175,7 +175,7 @@ async function homePage() {
     o?.summary.items.length ? row('file', `Günlük özet: ${o.summary.items.length} dosya silindi`, () => go('review'), { sub: 'Bakıp "Gördüm" deyin', cls: 'warnline' }) : null,
     n?.overdue ? row('warn', `${n.overdue} karar gecikti`, () => go('decisions'), { sub: isAdmin() ? 'Kararlara bakın' : 'Biriminizin kararlarına bakın', cls: 'late' }) : null,
     h('div', { class: 'tiles' },
-      tile('t1', 'pencil', 'Tutanak yaz', draft ? 'Taslağınız var' : '4 kısa adım', 'write'),
+      tile('t1', 'pencil', 'Tutanak yaz', draft ? 'Taslağınız var' : '3 kısa adım', 'write'),
       tile('t2', 'camera', 'Dosya yükle', 'Fotoğraf, video, rapor', 'upload'),
       tile('t3', 'done', 'Kararlar', n ? `${n.open} açık` : 'Alınan kararlar', 'decisions'),
       tile('t4', 'folder', 'Arşiv', 'Tutanak ve dosyalar', 'archive')),

@@ -1,5 +1,5 @@
 /* What the printed ŞYK report needs besides the minute: the roster (admins only) and the logo. */
-import { fail, json, log } from './util.js';
+import { fail, json, log, orgOf } from './util.js';
 
 export const ROSTER_MAX = 60;
 const LOGO_MAX = 300 * 1024;
@@ -33,7 +33,7 @@ function checkPeople(rows, old) {
   }
 }
 
-const stored = async (env) => (await env.DB.prepare('SELECT title,name FROM roster ORDER BY pos').all()).results;
+const stored = async (env) => (await env.DB.prepare('SELECT title,name FROM roster WHERE org_id=? ORDER BY pos').bind(orgOf(env)).all()).results;
 export async function getRoster(env) {
   return json({ rows: await stored(env) });
 }
@@ -42,8 +42,8 @@ export async function saveRoster(env, me, b) {
   const rows = rosterRows(b.rows, false);
   checkPeople(rows, await stored(env));
   await env.DB.batch([
-    env.DB.prepare('DELETE FROM roster'),
-    env.DB.prepare("INSERT INTO roster(pos,title,name) SELECT key, value->>'title', value->>'name' FROM json_each(?)").bind(JSON.stringify(rows)),
+    env.DB.prepare('DELETE FROM roster WHERE org_id=?').bind(orgOf(env)),
+    env.DB.prepare("INSERT INTO roster(org_id,pos,title,name) SELECT ?1, key, value->>'title', value->>'name' FROM json_each(?2)").bind(orgOf(env), JSON.stringify(rows)),
     log(env, me, 'kişi listesini değiştirdi', { detail: `${rows.length} kişi` }),
   ]);
   return json({ ok: true });
@@ -54,7 +54,7 @@ const imageType = (b) => [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a].every(
   : b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff ? 'image/jpeg' : null;
 
 export async function getLogo(env) {
-  const o = await env.DB.prepare('SELECT mime,data FROM logo WHERE id=1').first();
+  const o = await env.DB.prepare('SELECT mime,data FROM logo WHERE org_id=?').bind(orgOf(env)).first();
   // 204 rather than 404: having no logo is normal
   if (!o) return new Response(null, { status: 204 });
   return new Response(new Uint8Array(o.data), { headers: { 'content-type': o.mime, 'cache-control': 'private, no-cache', 'x-content-type-options': 'nosniff' } });
@@ -66,12 +66,12 @@ export async function saveLogo(env, me, req) {
   if (data.byteLength > LOGO_MAX) fail(413, big);
   const mime = imageType(new Uint8Array(data)) || fail(400, 'Logo PNG veya JPEG olmalı.');
   await env.DB.batch([
-    env.DB.prepare('INSERT INTO logo(id,mime,data) VALUES(1,?1,?2) ON CONFLICT(id) DO UPDATE SET mime=?1, data=?2').bind(mime, data),
+    env.DB.prepare('INSERT INTO logo(org_id,mime,data) VALUES(?3,?1,?2) ON CONFLICT(org_id) DO UPDATE SET mime=?1, data=?2').bind(mime, data, orgOf(env)),
     log(env, me, 'rapor logosunu değiştirdi'),
   ]);
   return json({ ok: true });
 }
 export async function deleteLogo(env, me) {
-  await env.DB.batch([env.DB.prepare('DELETE FROM logo'), log(env, me, 'rapor logosunu kaldırdı')]);
+  await env.DB.batch([env.DB.prepare('DELETE FROM logo WHERE org_id=?').bind(orgOf(env)), log(env, me, 'rapor logosunu kaldırdı')]);
   return json({ ok: true });
 }
