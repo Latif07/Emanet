@@ -98,14 +98,21 @@ const meetings = meetingPages({ S, go, leaveTo, modal, form, field, view: () => 
 
 /* ---------- iskelet ---------- */
 let signedIn = 0;
+const linkIn = () => /^#(davet|sifre)=([a-f0-9]{64})$/.exec(location.hash);
+addEventListener('hashchange', () => { if (linkIn()) start(); });
 async function start() {
+  const link = linkIn();
+  if (link) {
+    // the link is for somebody who is not signed in here
+    const signed = await call('/me').then(() => true, () => false);
+    if (!signed) return link[1] === 'davet' ? joinPage(link[2]) : resetPage(link[2]);
+    return gate('Emanet', 'Bu bağlantıyı kullanmak için önce çıkış yapın.', h('div', { class: 'stack' },
+      h('button', { class: 'btn main', onclick: async () => { await call('/logout', { body: {} }); location.reload(); } }, 'Çıkış yap ve devam et'),
+      h('button', { class: 'btn', onclick: () => { history.replaceState(null, '', '/'); location.reload(); } }, 'Vazgeç')));
+  }
   let r;
   try { r = await call('/me'); } catch (e) {
     if (e.status !== 401) return gate('Bağlanılamadı', e.message, h('button', { class: 'btn main', onclick: start }, 'Tekrar dene'));
-    const invite = /^#davet=([a-f0-9]{64})$/.exec(location.hash)?.[1];
-    if (invite) return joinPage(invite);
-    const reset = /^#sifre=([a-f0-9]{64})$/.exec(location.hash)?.[1];
-    if (reset) return resetPage(reset);
     return (await call('/setup')).needed ? setupPage() : loginPage();
   }
   // Someone else signing in on the same page (expired session) must not inherit cached screens or the upload queue
@@ -437,8 +444,11 @@ async function wizardPage(arg) {
   if (step === 1) {
     return [...head, h('p', { class: 'soft' }, S.units.length ? `Ekli birimler: ${S.units.map((u) => u.name).join(', ')}` : 'Her satıra bir birim yazın. Örnek: Eğitim'),
       form([h('label', {}, 'Birimler', h('textarea', { name: 'list', rows: 6 }))], 'Kaydet ve devam et', async (v) => {
+        const clean = (s) => s.replace(/[\/\\]/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40).trim(); // as the server stores it
+        const names = rowsOf(v.list).map(clean).filter(Boolean);
+        S.units = (await call('/me')).units;
         const have = new Set(S.units.map((u) => u.name));
-        for (const name of new Set(rowsOf(v.list))) if (!have.has(name)) { await call('/admin/units', { body: { name } }); have.add(name); }
+        for (const name of names) if (!have.has(name)) { await call('/admin/units', { body: { name } }); have.add(name); }
         if (!have.size) throw new Error('En az bir birim yazın.');
         next();
       }), later];

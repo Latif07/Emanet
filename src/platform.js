@@ -42,7 +42,7 @@ const other = async (env, me, id) => {
 async function suspend(env, me, id, on) {
   await other(env, me, id);
   await env.DB.batch([
-    env.DB.prepare('UPDATE orgs SET suspended_at=CASE WHEN ?1 THEN COALESCE(suspended_at,?2) END WHERE id=?3').bind(on ? 1 : 0, Date.now(), id),
+    env.DB.prepare('UPDATE orgs SET resumed_at=CASE WHEN ?1=0 AND suspended_at IS NOT NULL THEN ?2 ELSE resumed_at END, suspended_at=CASE WHEN ?1 THEN COALESCE(suspended_at,?2) END WHERE id=?3').bind(on ? 1 : 0, Date.now(), id),
     env.DB.prepare('DELETE FROM sessions WHERE user_id IN (SELECT id FROM users WHERE org_id=?)').bind(id),
     log(forOrg(env, id), me, on ? 'kurumu durdurdu' : 'kurumu yeniden açtı'),
   ]);

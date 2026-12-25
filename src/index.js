@@ -67,12 +67,18 @@ async function join(env, url, b) {
   // claimed in one statement, so that two people cannot use the same invitation
   const claim = await env.DB.prepare('UPDATE invites SET used_at=? WHERE hash=? AND used_at IS NULL AND expires>?').bind(now, hash, now).run();
   if (!claim.meta.changes) bad();
-  const { id } = await env.DB.prepare('INSERT INTO orgs(name,kind,created_at) VALUES(?,?,?) RETURNING id').bind(org, kindOf(b), now).first();
-  const salt = randomHex(16);
-  await env.DB.batch([
-    env.DB.prepare("INSERT INTO units(org_id,name,board) VALUES(?,'Yönetim Kurulu',1)").bind(id),
-    env.DB.prepare("INSERT INTO users(org_id,username,name,title,role,salt,pass,must_change,created_at) VALUES(?,?,?,'Yönetici','admin',?,?,0,?)").bind(id, username, name, salt, await passOf(env, salt, key), now),
-  ]);
+  let id;
+  try {
+    const salt = randomHex(16), pass = await passOf(env, salt, key);
+    id = (await env.DB.prepare('INSERT INTO orgs(name,kind,created_at) VALUES(?,?,?) RETURNING id').bind(org, kindOf(b), now).first()).id;
+    await env.DB.batch([
+      env.DB.prepare("INSERT INTO units(org_id,name,board) VALUES(?,'Yönetim Kurulu',1)").bind(id),
+      env.DB.prepare("INSERT INTO users(org_id,username,name,title,role,salt,pass,must_change,created_at) VALUES(?,?,?,'Yönetici','admin',?,?,0,?)").bind(id, username, name, salt, pass, now),
+    ]);
+  } catch (e) { // e.g. the username was taken meanwhile: no empty organisation stays, and the link works again
+    await env.DB.batch([env.DB.prepare('DELETE FROM orgs WHERE id=?').bind(id ?? 0), env.DB.prepare('UPDATE invites SET used_at=NULL WHERE hash=?').bind(hash)]);
+    throw e;
+  }
   const u = await env.DB.prepare('SELECT id FROM users WHERE username=?').bind(username).first();
   return json({ ok: true }, 200, { 'set-cookie': await startSession(env, url, u.id) });
 }
@@ -384,10 +390,12 @@ async function saveUser(env, me, id, b) {
       log(env, me, 'kullanıcı ekledi', { detail: `${name} (${username})` }),
     ]);
   } else {
-    if (!await env.DB.prepare('SELECT 1 FROM users WHERE id=? AND org_id=?').bind(id, env.ORG).first()) fail(404, 'Kullanıcı bulunamadı.');
+    const target = await env.DB.prepare('SELECT owner,role FROM users WHERE id=? AND org_id=?').bind(id, env.ORG).first() || fail(404, 'Kullanıcı bulunamadı.');
+    if (target.owner && id !== me.id) fail(403, 'Kurucu hesabını yalnız kendisi düzenleyebilir.');
     if (id === me.id && role !== 'admin') fail(400, 'Kendi yöneticiliğinizi kaldıramazsınız.');
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET name=?,title=?,role=?,unit_id=? WHERE id=?').bind(name, text(b.title, 60), role, unit, id),
+      ...(role === target.role ? [] : [env.DB.prepare('DELETE FROM resets WHERE user_id=?').bind(id)]),
       log(env, me, 'kullanıcı düzenledi', { detail: name }),
     ]);
   }
@@ -418,14 +426,16 @@ async function admin(env, me, req, url, path, b) {
   if (m === 'POST' && path === '/users') return saveUser(env, me, 0, b);
   if (m === 'POST' && (x = /^\/users\/(\d+)$/.exec(path))) return saveUser(env, me, +x[1], b);
   if (m === 'POST' && (x = /^\/users\/(\d+)\/(password|active)$/.exec(path))) {
-    const id = +x[1], u = await env.DB.prepare('SELECT name FROM users WHERE id=? AND org_id=?').bind(id, env.ORG).first() || fail(404, 'Kullanıcı bulunamadı.');
+    const id = +x[1], u = await env.DB.prepare('SELECT name,owner FROM users WHERE id=? AND org_id=?').bind(id, env.ORG).first() || fail(404, 'Kullanıcı bulunamadı.');
     if (id === me.id) fail(400, 'Bunu kendi hesabınızda yapamazsınız.');
+    if (u.owner) fail(403, 'Kurucu hesabını yalnız kendisi düzenleyebilir.');
     const salt = randomHex(16);
     await env.DB.batch([
       x[2] === 'password'
         ? env.DB.prepare('UPDATE users SET salt=?,pass=?,must_change=1 WHERE id=?').bind(salt, await passOf(env, salt, needKey(b.key)), id)
         : env.DB.prepare('UPDATE users SET active=? WHERE id=?').bind(b.active ? 1 : 0, id),
       env.DB.prepare('DELETE FROM sessions WHERE user_id=?').bind(id),
+      env.DB.prepare('DELETE FROM resets WHERE user_id=?').bind(id),
       log(env, me, x[2] === 'password' ? 'şifre sıfırladı' : b.active ? 'hesabı açtı' : 'hesabı kapattı', { detail: u.name }),
     ]);
     return json({ ok: true });
@@ -506,6 +516,7 @@ async function route(req, env, url) {
     const salt = randomHex(16);
     await env.DB.batch([
       env.DB.prepare('UPDATE users SET salt=?,pass=?,must_change=0 WHERE id=?').bind(salt, await passOf(env, salt, needKey(b.key)), me.id),
+      env.DB.prepare('DELETE FROM resets WHERE user_id=?').bind(me.id),
       env.DB.prepare('DELETE FROM sessions WHERE user_id=? AND token<>?').bind(me.id, await sha256(cookieOf(req))),
     ]);
     return json({ ok: true });
@@ -572,8 +583,8 @@ async function route(req, env, url) {
 async function cleanup(env) {
   const now = Date.now();
   // Small batch: the free plan limits subrequests and queries per run; the rest follows next hour.
-  const { results } = await env.DB.prepare(`SELECT * FROM files WHERE in_waiting=1 AND org_id IN (SELECT id FROM orgs WHERE suspended_at IS NULL) AND
-    (status IN ('rejected','expired') OR (status IN ('pending','deleted') AND created_at<?) OR (status='uploading' AND created_at<?))
+  const { results } = await env.DB.prepare(`SELECT f.* FROM files f JOIN orgs o ON o.id=f.org_id WHERE f.in_waiting=1 AND o.suspended_at IS NULL AND
+    (f.status IN ('rejected','expired') OR (f.status IN ('pending','deleted') AND MAX(f.created_at,o.resumed_at)<?) OR (f.status='uploading' AND f.created_at<?))
     ORDER BY RANDOM() LIMIT 7`).bind(now - keepMs(env), now - 5 * DAY).all();
   for (const f of results) {
     const scoped = forOrg(env, f.org_id);

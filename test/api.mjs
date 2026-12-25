@@ -555,3 +555,16 @@ test('kurucu: sıfırlama bağlantısı, durdurma ve silme; kurum adları kuruma
   assert.equal(w.one('SELECT COUNT(*) n FROM orgs').n, 1);
   assert.equal((await w.admin.ok('/me')).units.length, 4);
 });
+
+test('kurucu hesabı korunur; şifre değişince sıfırlama bağlantısı ölür', async () => {
+  const w = await world();
+  await w.admin.ok('/admin/users', { body: { name: 'İkinci', username: 'ikinci', role: 'admin', key: key('i') } });
+  const two = w.client(); await two.login('ikinci', 'i');
+  for (const [path, body] of [['/admin/users/1', { name: 'X', role: 'user', unit: 1 }], ['/admin/users/1/password', { key: key('z') }], ['/admin/users/1/active', { active: false }]]) {
+    assert.equal((await two.j(path, { body })).s, 403, path);
+  }
+  const id = w.one("SELECT id FROM users WHERE username='ikinci'").id;
+  const { token } = await w.admin.ok(`/admin/platform/reset/${id}`, { body: {} });
+  await w.admin.ok(`/admin/users/${id}/password`, { body: { key: key('yeni') } });
+  assert.equal((await w.client().j('/reset/info', { body: { token } })).s, 403);
+});
