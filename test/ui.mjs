@@ -66,7 +66,7 @@ const t = async (name, fn) => { await fn(); await page.unrouteAll({ behavior: 'w
 try {
   await t('bağlantı yokken tekrar deneme ekranı, sonra ilk kurulum', async () => {
     await once('**/api/me', reply(500, { error: 'Sunucu meşgul' }));
-    await page.goto('/'); await head('Bağlanılamadı'); await btn('Tekrar dene').click(); await head('İlk kurulum');
+    await page.goto('/'); await head('Bağlanılamadı'); await btn('Tekrar dene').click(); await head('İlk kurulum'); await seen('uygulama içinden sıfırlanamaz');
     await field('Kurulum anahtarı', 'yanlis'); await field('Adınız soyadınız', 'Yönetici Deneme'); await field('Kullanıcı adı', 'yonetici'); await field('Şifre (en az 8 karakter)', 'sifre-12345');
     await btn('Yönetici hesabını oluştur').click(); await toast('Kurulum anahtarı yanlış');
     await field('Kurulum anahtarı', 'kur'); await btn('Yönetici hesabını oluştur').click(); await head('Merhaba');
@@ -254,7 +254,7 @@ try {
     await btn('Çöp kutusunu aç').click(); await head('Çöp kutusu'); await page.goBack(); await head('iş onayınızı bekliyor');
     await btn('Gördüm').click(); await page.getByText('Günlük özet').waitFor({ state: 'detached' });
     const card = (name) => page.locator('.card', { hasText: name });
-    await card('gezi.mp4').getByRole('button', { name: 'Geri çevir' }).click(); await inDialog('Vazgeç').click();
+    await card('gezi.mp4').getByRole('button', { name: 'Geri çevir' }).click(); await dialog().getByRole('link', { name: 'Dosyayı indir' }).waitFor(); await inDialog('Vazgeç').click();
     await card('gezi.mp4').getByRole('button', { name: 'Geri çevir' }).click(); await field('Sebep (isteğe bağlı)', 'Bulanık', dialog()); await inDialog('Geri çevir').click(); await toast('Dosya geri çevrildi.');
     await card('gezi.mp4').waitFor({ state: 'detached' });
     await once('**/approve', reply(503, { error: 'Google yoğun' }));
@@ -445,8 +445,40 @@ try {
     await page.getByText('Kurul gündemi').waitFor({ state: 'detached' });
   });
 
+  /** Presses "Kayıtları indir" and returns the saved file. */
+  const download = async () => {
+    const [d] = await Promise.all([page.waitForEvent('download'), btn('Kayıtları indir').click()]);
+    assert.match(d.suggestedFilename(), /^emanet-kayitlar-\d{4}-\d\d-\d\d\.html$/);
+    return readFileSync(await d.path(), 'utf8');
+  };
+  await t('kayıtları indirme: yönetici her şeyi, birim kullanıcısı yalnız görebildiğini alır', async () => {
+    sql("UPDATE minutes SET notes='<img src=x onerror=alert(1)>' WHERE agenda LIKE '%Ali gündemi%'");
+    await manage('Kayıtları indir veya sil'); await head('Kayıtlar');
+    await once('**/api/admin/log?*', reply(500, { error: 'Kayıt okunamadı' }));
+    await btn('Kayıtları indir').click(); await seen('İndirilemedi: Kayıt okunamadı');
+    const whole = await download(); await seen('Dosya hazır.');
+    for (const text of ['Ali gündemi', 'Yayınlanan kararlar', 'Kayıt defteri', 'Kullanıcılar', 'Uydurma Bir', 'yonetici.png', 'kayıt 0', '&lt;img src=x']) assert.ok(whole.includes(text), text);
+    assert.ok(!whole.includes('<img'), 'text stays text');
+    assert.ok(!whole.includes('Kurul gündemi'), 'a deleted minute is not included');
+    await as('ali'); await btn('Hesap').click(); await inDialog('Kayıtları indir veya sil').click(); await head('Kayıtlar');
+    const mine = await download();
+    assert.ok(mine.includes('Ali gündemi') && mine.includes('Bütün yayınlanan kararlar'));
+    for (const text of ['Kayıt defteri', 'Kullanıcılar', 'yonetici.png']) assert.ok(!mine.includes(text), text);
+    await as('yonetici');
+  });
+
+  await t('uyarılar: bekleyen dosya varken Drive hesabı değiştirme sorulur', async () => {
+    const id = '20000000-0000-0000-0000-000000000000';
+    sql("INSERT INTO files(org_id,id,unit_id,user_id,name,mime,size,hash,note,event_date,status,created_at) SELECT 1,?,unit_id,user_id,'bekleyen.txt','text/plain',5,'h','','2025-01-01','pending',? FROM files LIMIT 1", id, Date.now());
+    await manage('Google Drive'); await seen('onay bekleyen dosyalar onaylanamaz');
+    await btn('Yeniden bağla').click(); await inDialog('Vazgeç').click();
+    await btn('Yeniden bağla').click(); await inDialog('Yine de devam et').click(); await toast('Google Drive bağlandı.');
+    sql('DELETE FROM files WHERE id=?', id);
+  });
+
   await t('uzun tutanak listesi sayfa sayfa gelir', async () => {
     const m = minute('Ali gündemi');
+    await home(); await tile('Arşiv'); await line('Tutanaklar');
     for (let i = 0; i < 65; i++) sql("INSERT INTO minutes(org_id,id,unit_id,user_id,meeting_date,agenda,status,rev,created_at,updated_at) VALUES(1,?,?,?,'2025-01-01','eski',?,'r',0,0)", `10000000-0000-0000-0000-${String(i).padStart(12, '0')}`, m.unit_id, m.user_id, 'approved');
     await page.reload(); await head('Tutanaklar'); const before = await page.locator('.list .item').count();
     await btn('Daha fazla göster').click(); await page.waitForFunction((n) => document.querySelectorAll('.list .item').length > n, before);

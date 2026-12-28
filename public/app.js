@@ -1,10 +1,11 @@
 import { Uploader } from './upload.js';
 import { call, deriveKey, h, size, when, day, toast, ask, kind, icon, row, question, picker } from './lib.js';
 import { meetingPages } from './meetings.js';
+import { buildExport, saveFile } from './export.js';
 
 const app = document.getElementById('app');
 const S = { me: null, org: null, units: [], board: null, today: '', over: null };
-const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write'];
+const SCREENS = ['home', 'upload', 'archive', 'files', 'decisions', 'minutes', 'minute', 'write', 'backup'];
 const ADMIN_SCREENS = ['review', 'manage', 'report', 'users', 'units', 'trash', 'log', 'settings', 'roster', 'logo', 'org', 'wizard', 'orgs'];
 const STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const isAdmin = () => S.me.role === 'admin';
@@ -30,11 +31,11 @@ function loginPage() {
     }), h('p', { class: 'soft' }, 'Şifrenizi unuttuysanız yöneticiniz yeni şifre verir.')));
 }
 function setupPage() {
-  gate('İlk kurulum', 'Yönetici hesabını oluşturun. Bu ekran bir kez açılır.', form([
+  gate('İlk kurulum', 'Yönetici hesabını oluşturun. Bu ekran bir kez açılır.', h('div', { class: 'stack' }, noReset(), form([
     field('Kurulum anahtarı', { name: 'setup', type: 'password', required: true, autocomplete: 'off' }), field('Adınız soyadınız', { name: 'name', required: true, autocomplete: 'name' }), userField(), newPass('p', 'Şifre (en az 8 karakter)'),
   ], 'Yönetici hesabını oluştur', async (v) => {
     await call('/setup', { body: { setup: v.setup, name: v.name, username: v.username, key: await deriveKey(v.username, v.p) } }); await start();
-  }));
+  })));
 }
 const KINDS = [['cami', 'Cami'], ['dernek', 'Dernek'], ['kurum', 'Kurum']];
 const kindSelect = (current) => h('label', {}, 'Türü', h('select', { name: 'kind' }, ...KINDS.map(([v, l]) => h('option', { value: v, selected: v === current }, l))));
@@ -55,6 +56,8 @@ function joinPage(invite) {
     history.replaceState(null, '', '/'); await start();
   }));
 }
+// The one account nobody else can give a new password (docs/KARARLAR.md).
+const noReset = () => h('div', { class: 'note' }, h('p', {}, 'Bu hesabın şifresi unutulursa uygulama içinden sıfırlanamaz; yönetim ekranlarına girilemez. Şifreyi güvenli bir yerde saklayın.'));
 const passwordForm = (done) => form([field('Şu anki şifre', { name: 'old', type: 'password', required: true, autocomplete: 'current-password' }), newPass('p', 'Yeni şifre (en az 8 karakter)'), newPass('p2', 'Yeni şifre, tekrar')], 'Şifreyi değiştir', async (v) => {
   if (v.p !== v.p2) throw new Error('Yeni şifreler aynı değil.');
   await call('/password', { body: { old: await deriveKey(S.me.username, v.old), key: await deriveKey(S.me.username, v.p) } });
@@ -150,7 +153,7 @@ async function render() {
     if (isAdmin()) S.over = await call('/admin/overview');
     if (!alive()) return;
     const pages = { home: homePage, upload: uploadPage, archive: archivePage, files: () => filesPage(), review: reviewPage, report: reportPage, manage: managePage,
-      users: usersPage, units: unitsPage, roster: rosterPage, logo: logoPage, org: orgPage, orgs: orgsPage, wizard: wizardPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
+      backup: backupPage, users: usersPage, units: unitsPage, roster: rosterPage, logo: logoPage, org: orgPage, orgs: orgsPage, wizard: wizardPage, trash: () => filesPage(true), log: logPage, settings: settingsPage, ...meetings };
     const page = await pages[tab](arg, alive);
     if (alive()) main.replaceChildren(...page.filter(Boolean));
   } catch (e) {
@@ -163,7 +166,7 @@ const UP = { files: ['archive', 'Arşiv'], minutes: ['archive', 'Arşiv'], minut
   report: ['manage', 'Yönetim'], users: ['manage', 'Yönetim'], units: ['manage', 'Yönetim'], trash: ['manage', 'Yönetim'], log: ['manage', 'Yönetim'], settings: ['manage', 'Yönetim'], roster: ['manage', 'Yönetim'], logo: ['manage', 'Yönetim'], org: ['manage', 'Yönetim'], orgs: ['manage', 'Yönetim'] };
 function drawShell() {
   if (cur.tab === 'home') return app.replaceChildren(main);
-  const up = UP[cur.tab];
+  const up = cur.tab === 'backup' && isAdmin() ? ['manage', 'Yönetim'] : UP[cur.tab];
   app.replaceChildren(h('header', { class: 'bar' },
     h('button', { class: 'pill', onclick: () => leaveTo(0, 'home') }, icon('back'), 'Ana sayfa'),
     up ? h('button', { class: 'pill quiet', onclick: () => go(up[0]) }, up[1]) : null), main);
@@ -174,7 +177,8 @@ function modal(...content) {
   document.body.append(d); d.showModal(); return d;
 }
 function accountDialog() {
-  const d = modal(h('h2', {}, S.me.name), h('p', { class: 'soft' }, [S.me.title, S.me.unit, S.me.username].filter(Boolean).join(', ')), h('h3', {}, 'Şifre değiştir'), passwordForm(() => d.close()),
+  const d = modal(h('h2', {}, S.me.name), h('p', { class: 'soft' }, [S.me.title, S.me.unit, S.me.username].filter(Boolean).join(', ')), h('h3', {}, 'Şifre değiştir'), S.me.owner ? noReset() : null, passwordForm(() => d.close()),
+    h('button', { class: 'btn', onclick: () => { d.close(); go('backup'); } }, 'Kayıtları indir veya sil'),
     h('button', { class: 'btn', onclick: async () => {
       if (uploader.busy() && !await ask('Yükleme sürüyor. Çıkarsanız yarım kalır.', 'Çıkış yap')) return;
       await call('/logout', { body: {} }); history.replaceState(null, '', '/'); location.reload();
@@ -220,6 +224,28 @@ async function archivePage() {
   return [h('h1', {}, 'Arşiv'),
     row('pencil', 'Tutanaklar', () => go('minutes'), { sub: 'Toplantı tutanakları', badge: S.over?.minutes, cls: 'big' }),
     row('folder', 'Dosyalar', () => go('files'), { sub: 'Fotoğraf, video ve raporlar', cls: 'big' })];
+}
+
+/* ---------- kayıtları indirme ve silme ---------- */
+let exporting = false;
+async function backupPage() {
+  const admin = isAdmin(), status = h('p', { class: 'soft', role: 'status' });
+  const button = h('button', { class: 'btn main wide', onclick: async () => {
+    if (exporting) return;
+    exporting = true; button.disabled = true;
+    try {
+      saveFile(`emanet-kayitlar-${S.today}.html`, await buildExport({ admin, org: S.org, me: S.me, today: S.today, progress: (t) => { status.textContent = t; } }));
+      status.textContent = 'Dosya hazır. Telefonunuzun İndirilenler veya Dosyalar bölümüne bakın.';
+    } catch (e) { status.textContent = `İndirilemedi: ${e.message}`; } finally { exporting = false; button.disabled = false; }
+  } }, 'Kayıtları indir');
+  return [h('h1', {}, 'Kayıtlar'),
+    h('p', {}, admin ? 'Tutanaklar, kararlar, dosya listesi, hesaplar, kişiler ve kayıt defteri tek bir dosyaya yazılır.' : 'Görebildiğiniz tutanaklar, kararlar ve dosya listesi tek bir dosyaya yazılır.'),
+    h('div', { class: 'note' }, h('p', {}, admin ? "Fotoğraf, video ve raporların kendisi bu dosyaya girmez. Onaylananlar kurumun Google Drive'ında Emanet klasöründedir; onay bekleyenleri tek tek açıp indirin." : 'Fotoğraf, video ve raporların kendisi bu dosyaya girmez; gerekenleri Arşiv bölümünden tek tek açıp indirin.'),
+      h('p', {}, 'Dosyada kişi adları ve toplantı metinleri olabilir. Güvenli yerde saklayın.')),
+    button, status,
+    h('h2', {}, 'Silme'),
+    h('p', {}, admin ? "Dosyaları ve tutanakları kendi ekranlarından silebilirsiniz; silinen tutanak ekrandan kalkar ama kurum kaydı silinene kadar veritabanında kalır. Kurumun bütün kayıtlarının silinmesi için uygulamayı işletene yazın; önce kayıtları indirin. Drive'daki dosyalar silinmez, onları Drive'dan siz silersiniz." : 'Kendi yüklediğiniz dosyayı açıp silebilirsiniz. Hesabınız veya adınızın geçtiği kayıtlar için kurumunuzun yöneticisine başvurun.'),
+    h('a', { class: 'btn', href: '/gizlilik.html', target: '_blank' }, 'Gizlilik politikası')];
 }
 
 /* ---------- yükleme ---------- */
@@ -281,7 +307,7 @@ async function filesPage(trash = false) {
   }
   let timer; const y = +S.today.slice(0, 4);
   await load();
-  if (trash) return [h('h1', {}, 'Çöp kutusu'), h('p', { class: 'soft' }, 'Silinen dosyalar 30 gün içinde geri alınabilir.'), list, more];
+  if (trash) return [h('h1', {}, 'Çöp kutusu'), h('p', { class: 'soft' }, "Silinen dosyalar 30 gün içinde geri alınabilir. Sonra Drive'dan kalıcı silinir; gerekenleri süre dolmadan geri alın."), list, more];
   return [h('h1', {}, isAdmin() ? 'Dosyalar' : `${S.me.unit} dosyaları`),
     h('input', { type: 'search', placeholder: 'Ad, açıklama veya kişi ara', 'aria-label': 'Ara', oninput: (e) => { st.q = e.target.value; clearTimeout(timer); timer = setTimeout(load, 300); } }),
     h('div', { class: 'row' }, h('select', { class: 'grow', 'aria-label': 'Yıl', onchange: (e) => { st.year = e.target.value; load(); } }, h('option', { value: '' }, 'Tüm yıllar'), ...Array.from({ length: Math.max(1, y - 2024) }, (_, i) => h('option', {}, y - i))),
@@ -301,7 +327,7 @@ function fileDialog(f, changed) {
     f.decidedBy ? h('p', {}, `${f.status === 'rejected' ? 'Geri çeviren' : 'Onaylayan'}: ${f.decidedBy}, ${when(f.decidedAt)}`) : null, f.deletedBy ? h('p', {}, `Silen: ${f.deletedBy}, ${when(f.deletedAt)}`) : null,
     f.reason ? h('p', {}, `Sebep: ${f.reason}`) : null, f.replaces ? h('p', {}, 'Onaylanınca eski kopyanın yerine geçer.') : null, f.expires ? h('p', {}, `${f.status === 'deleted' ? 'Kalıcı silinme' : 'Onaylanmazsa silinir'}: ${when(f.expires)}`) : null),
   h('div', { class: 'stack' }, f.status !== 'rejected' && (f.status !== 'deleted' || !f.decidedBy) ? h('a', { class: 'btn main', href: `/api/files/${f.id}/content?download` }, 'İndir') : null,
-    f.canDelete ? act('Sil', 'bad', async () => { if (!await ask('Dosya çöp kutusuna taşınsın mı? 30 gün içinde yönetici geri alabilir.', 'Çöpe taşı')) return false; await call(`/files/${f.id}`, { method: 'DELETE' }); toast('Dosya çöp kutusuna taşındı.'); }) : null,
+    f.canDelete ? act('Sil', 'bad', async () => { if (!await ask('Dosya çöp kutusuna taşınsın mı? 30 gün içinde yönetici geri alabilir, sonra kalıcı silinir. Saklamak istiyorsanız önce İndir ile kopyasını alın.', 'Çöpe taşı')) return false; await call(`/files/${f.id}`, { method: 'DELETE' }); toast('Dosya çöp kutusuna taşındı.'); }) : null,
     f.status === 'deleted' && isAdmin() ? act('Geri al', 'ok', async () => { await call(`/admin/files/${f.id}/restore`, { body: {} }); toast('Dosya geri alındı.'); }) : null,
     h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat')));
 }
@@ -350,12 +376,12 @@ async function reviewPage() {
     minutes.length ? h('p', { class: 'soft' }, 'Açıp okuduktan sonra onaylayın.') : null,
     ...minutes.map((m) => row('pencil', `${m.unit}, ${day(m.date)}`, () => go('minute', m.id), { sub: [m.user, m.first].filter(Boolean).join(' · ') })),
     files.length ? h('h2', {}, `Dosyalar (${files.length})`) : null,
-    late ? h('p', { class: 'soft' }, `${late} dosyanın süresi 7 gün içinde doluyor.`) : null,
+    late ? h('p', { class: 'soft' }, `${late} dosyanın süresi 7 gün içinde doluyor. Onaylanmazsa silinir; gerekiyorsa açıp indirin.`) : null,
     files.length > 1 ? all : null, files.length ? h('p', { class: 'soft' }, "Onay sürerken bu sayfa açık kalsın. Kapanırsa sonra kaldığı yerden sürdürürsünüz.") : h('p', { class: 'soft' }, 'Yeni yüklenen dosyalar ve tutanaklar burada görünür.'),
     ...files.map(rowOf)];
 }
 function rejectDialog(f) {
-  const d = modal(h('h2', {}, 'Geri çevir'), h('p', { class: 'soft' }, 'Dosya silinir, yükleyen kişi sebebi görür. Bu işlem geri alınamaz.'), form([field('Sebep (isteğe bağlı)', { name: 'reason', maxlength: 300 })], 'Geri çevir', async (v) => {
+  const d = modal(h('h2', {}, 'Geri çevir'), h('p', { class: 'soft' }, 'Dosya silinir, yükleyen kişi sebebi görür. Bu işlem geri alınamaz. Gerekebilecekse önce indirin.'), h('a', { class: 'btn', href: `/api/files/${f.id}/content?download` }, 'Dosyayı indir'), form([field('Sebep (isteğe bağlı)', { name: 'reason', maxlength: 300 })], 'Geri çevir', async (v) => {
     await call(`/admin/files/${f.id}/reject`, { body: v }); d.close(); toast('Dosya geri çevrildi.'); go('review');
   }), h('button', { class: 'btn', onclick: () => d.close() }, 'Vazgeç'));
 }
@@ -386,7 +412,8 @@ async function managePage() {
     row('eye', 'Rapor logosu', () => go('logo'), { sub: 'Toplantı raporunun logosu', cls: 'big' }),
     row('folder', 'Çöp kutusu', () => go('trash'), { sub: 'Silinen dosyaları geri alın', cls: 'big' }),
     row('calendar', 'Kayıt defteri', () => go('log'), { sub: 'Kim ne yaptı', cls: 'big' }),
-    row('upload', 'Google Drive', () => go('settings'), { sub: S.over.google ? 'Bağlı' : 'Bağlı değil', cls: 'big' })];
+    row('upload', 'Google Drive', () => go('settings'), { sub: S.over.google ? 'Bağlı' : 'Bağlı değil', cls: 'big' }),
+    row('file', 'Kayıtları indir veya sil', () => go('backup'), { sub: 'Kurumun kayıtlarının kopyası', cls: 'big' })];
 }
 async function orgPage() {
   return [h('h1', {}, 'Kurum bilgisi'), h('p', { class: 'soft' }, 'Bu ad ana sayfada ve toplantı raporunda görünür.'),
@@ -410,11 +437,11 @@ async function orgsPage() {
     h('h2', {}, o.name || 'Adsız'), o.suspended ? h('span', { class: 'tag bad' }, 'Durduruldu') : null,
     ...o.admins.filter((u) => u.id !== S.me.id).map((u) => h('button', { type: 'button', class: 'btn', onclick: () => link(u) }, `${u.name}: şifre sıfırla`)),
     o.admins.some((u) => u.id === S.me.id) ? h('p', { class: 'soft' }, 'Sizin kurumunuz') : h('button', { type: 'button', class: 'btn bad', onclick: async () => {
-      if (!o.suspended && !await ask(`${o.name} durdurulsun mu? Kullanıcıları giriş yapamaz.`, 'Durdur')) return;
+      if (!o.suspended && !await ask(`${o.name} durdurulsun mu? Kullanıcıları giriş yapamaz ve kayıtlarını indiremez. İleride silinecekse önce yöneticisine "Kayıtları indir" demesini söyleyin.`, 'Durdur')) return;
       act(`/orgs/${o.id}/suspend`, { on: !o.suspended }, o.suspended ? 'Kurum yeniden açıldı.' : 'Kurum durduruldu.');
     } }, o.suspended ? 'Yeniden aç' : 'Durdur'),
     o.deletable ? h('button', { type: 'button', class: 'btn bad', onclick: async () => {
-      if (await ask(`${o.name} ve bütün kayıtları kalıcı olarak silinsin mi? Geri alınamaz. Drive'daki dosyalar kurumda kalır.`, 'Kalıcı olarak sil')) act(`/orgs/${o.id}/delete`, {}, 'Kurum silindi.');
+      if (await ask(`${o.name} ve bütün kayıtları (tutanaklar, kararlar, hesaplar, kayıt defteri) kalıcı olarak silinsin mi? Geri alınamaz. Yöneticisi kayıtları indirmediyse kaybolur; indirmesi gerekiyorsa önce kurumu yeniden açın. Drive'daki dosyalar kurumda kalır.`, 'Kalıcı olarak sil')) act(`/orgs/${o.id}/delete`, {}, 'Kurum silindi.');
     } }, 'Kurumu sil') : null))];
 }
 function showLink(title, help, link) {
@@ -547,8 +574,12 @@ async function settingsPage() {
   const o = S.over;
   return [h('h1', {}, 'Google Drive'), h('div', { class: `note ${o.google ? 'good' : 'bad'}` }, h('h2', {}, o.google ? 'Google Drive bağlı' : 'Google Drive bağlı değil'), o.google ? h('p', {}, o.google) : null,
     h('p', { class: 'soft' }, "Uygulama Drive'da kendi Emanet klasörünü açar ve yalnızca kendi yüklediği dosyaları görür. Drive'daki diğer dosyalara erişemez."),
-    h('button', { class: 'btn main', onclick: async () => { try { location.href = (await call('/admin/google/start', { body: {} })).url; } catch (e) { toast(e.message); } } }, o.google ? 'Yeniden bağla' : "Google Drive'ı bağla")),
+    o.google ? h('p', {}, "Farklı bir Google hesabı bağlarsanız onay bekleyen dosyalar onaylanamaz; önce bekleyenleri sonuçlandırın. Drive'daki Emanet klasörünü elle silmeyin.") : null,
+    h('button', { class: 'btn main', onclick: async () => {
+      if (o.google && o.waiting && !await ask(`Onay bekleyen ${o.waiting} dosya var. Farklı bir Google hesabı seçerseniz bunlar onaylanamaz.`, 'Yine de devam et')) return;
+      try { location.href = (await call('/admin/google/start', { body: {} })).url; } catch (e) { toast(e.message); }
+    } }, o.google ? 'Yeniden bağla' : "Google Drive'ı bağla")),
   h('div', { class: 'stack' }, h('h2', {}, 'Bekleme alanı'), h('progress', { max: o.limit, value: o.used, 'aria-label': 'Bekleme alanı doluluğu' }), h('p', { class: 'soft' }, `${size(o.used)} dolu, sınır ${size(o.limit)}. Onay bekleyen dosyalar caminin Drive hesabında, Emanet / Bekleyen klasöründe durur. Dosyalar onaylanınca yer açılır.`))];
 }
-addEventListener('beforeunload', (e) => { if (uploader.busy() || approving) e.preventDefault(); });
+addEventListener('beforeunload', (e) => { if (uploader.busy() || approving || exporting) e.preventDefault(); });
 start();
