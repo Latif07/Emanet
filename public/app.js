@@ -227,17 +227,25 @@ async function archivePage() {
 }
 
 /* ---------- kayıtları indirme ve silme ---------- */
-let exporting = false;
+// an export outlives its screen: a screen opened meanwhile shows it running, and its progress
+let exporting = false, exportText = '', drawExport = () => {};
 async function backupPage() {
   const admin = isAdmin(), status = h('p', { class: 'soft', role: 'status' });
+  const show = (text) => { button.disabled = exporting; status.textContent = text; };
   const button = h('button', { class: 'btn main wide', onclick: async () => {
     if (exporting) return;
-    exporting = true; button.disabled = true;
+    exporting = true;
+    const progress = (t) => drawExport(`İndiriliyor. ${t}`);
+    drawExport('İndiriliyor');
+    let end;
     try {
-      saveFile(`emanet-kayitlar-${S.today}.html`, await buildExport({ admin, org: S.org, me: S.me, today: S.today, progress: (t) => { status.textContent = t; } }));
-      status.textContent = 'Dosya hazır. Telefonunuzun İndirilenler veya Dosyalar bölümüne bakın.';
-    } catch (e) { status.textContent = `İndirilemedi: ${e.message}`; } finally { exporting = false; button.disabled = false; }
+      saveFile(`emanet-kayitlar-${S.today}.html`, await buildExport({ admin, org: S.org, me: S.me, today: S.today, progress }));
+      end = 'Dosya hazır. Telefonunuzun İndirilenler veya Dosyalar bölümüne bakın.';
+    } catch (e) { end = `İndirilemedi: ${e.message}`; }
+    exporting = false; drawExport(end);
   } }, 'Kayıtları indir');
+  if (exporting) show(exportText);
+  drawExport = (text) => { exportText = text; show(text); };
   return [h('h1', {}, 'Kayıtlar'),
     h('p', {}, admin ? 'Tutanaklar, kararlar, dosya listesi, hesaplar, kişiler ve kayıt defteri tek bir dosyaya yazılır.' : 'Görebildiğiniz tutanaklar, kararlar ve dosya listesi tek bir dosyaya yazılır.'),
     h('div', { class: 'note' }, h('p', {}, admin ? "Fotoğraf, video ve raporların kendisi bu dosyaya girmez. Onaylananlar kurumun Google Drive'ında Emanet klasöründedir; onay bekleyenleri tek tek açıp indirin." : 'Fotoğraf, video ve raporların kendisi bu dosyaya girmez; gerekenleri Arşiv bölümünden tek tek açıp indirin.'),

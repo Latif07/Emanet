@@ -456,9 +456,17 @@ try {
     await manage('Kayıtları indir veya sil'); await head('Kayıtlar');
     await once('**/api/admin/log?*', reply(500, { error: 'Kayıt okunamadı' }));
     await btn('Kayıtları indir').click(); await seen('İndirilemedi: Kayıt okunamadı');
-    const whole = await download(); await seen('Dosya hazır.');
+    let release; const held = new Promise((r) => { release = r; });
+    await once('**/api/minutes?*', async (r) => { await held; await r.fallback(); });
+    const running = page.waitForEvent('download');
+    await btn('Kayıtları indir').click(); await seen('İndiriliyor');
+    await home(); await line('Rapor ve yönetim'); await line('Kayıtları indir veya sil'); await seen('İndiriliyor. Tutanaklar okunuyor');
+    assert.ok(await btn('Kayıtları indir').isDisabled(), 'still running');
+    release(); await running; await seen('Dosya hazır.'); assert.ok(await btn('Kayıtları indir').isEnabled());
+    const whole = await download();
     for (const text of ['Ali gündemi', 'Yayınlanan kararlar', 'Kayıt defteri', 'Kullanıcılar', 'Uydurma Bir', 'yonetici.png', 'kayıt 0', '&lt;img src=x']) assert.ok(whole.includes(text), text);
     assert.ok(!whole.includes('<img'), 'text stays text');
+    assert.match(whole, new RegExp(`Yönetici Deneme, \\d{1,2} \\S+ ${new Date().getFullYear()}`), 'the year is written');
     assert.ok(!whole.includes('Kurul gündemi'), 'a deleted minute is not included');
     await as('ali'); await btn('Hesap').click(); await inDialog('Kayıtları indir veya sil').click(); await head('Kayıtlar');
     const mine = await download();

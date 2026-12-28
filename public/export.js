@@ -2,11 +2,14 @@
  * "Kayıtları indir": writes what this account can already see into one readable HTML file.
  * It only reads, through the same calls as the screens, so the server's permissions apply unchanged.
  */
-import { call, h, day, when, size } from './lib.js';
+import { call, h, day, size } from './lib.js';
 
 const FILE_STATUS = { pending: 'Onay bekliyor', transferring: "Drive'a gidiyor", approved: "Drive'da", rejected: 'Geri çevrildi', deleted: 'Silindi' };
 const MINUTE_STATUS = { pending: 'Onay bekliyor', approved: 'Onaylandı', rejected: 'Geri çevrildi' };
 const STYLE = 'body{font:16px/1.45 system-ui,sans-serif;margin:16px;color:#111;background:#fff}table{border-collapse:collapse;width:100%;margin:8px 0}td,th{border:1px solid #999;padding:4px 6px;text-align:left;vertical-align:top;overflow-wrap:anywhere}article{border-top:2px solid #333;margin-top:24px}p{white-space:pre-wrap;overflow-wrap:anywhere}';
+
+/** A saved file is read later, so unlike on screen the year is always written. */
+const stamp = (ms) => new Date(ms).toLocaleString('tr', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 
 /** Every page of a list that is read with `skip`. A record that moved between pages is kept once. */
 async function all(path, key) {
@@ -37,7 +40,7 @@ const decisionTable = (list, unitOf) => table(['Karar', 'Birim', 'Sorumlu', 'Son
 
 const minuteArticle = (m, lesson) => h('article', {},
   h('h3', {}, `${m.unit}, ${day(m.date)}`),
-  h('p', {}, [`Yazan: ${m.user}`, MINUTE_STATUS[m.status], m.decidedBy && m.status !== 'pending' && `${m.decidedBy}, ${when(m.decidedAt)}`].filter(Boolean).join(' · ')),
+  h('p', {}, [`Yazan: ${m.user}`, MINUTE_STATUS[m.status], m.decidedBy && m.status !== 'pending' && `${m.decidedBy}, ${stamp(m.decidedAt)}`].filter(Boolean).join(' · ')),
   ...part('Geri çevirme sebebi', m.reason),
   ...part(lesson || 'Ders', m.lesson),
   ...part('Yoklama', m.attendance.filter((r) => r.name).map((r) => `${{ y: 'Katıldı', n: 'Katılmadı' }[r.mark] || '-'}: ${r.name}${r.title ? ` (${r.title})` : ''}`).join('\n')),
@@ -67,7 +70,7 @@ export async function buildExport({ admin, org, me, today, progress }) {
       ...section('Kullanıcılar', table(['Ad soyad', 'Kullanıcı adı', 'Görev', 'Yetki', 'Birim', 'Hesap'],
         users.map((u) => [u.name, u.username, u.title, u.role === 'admin' ? 'Yönetici' : 'Birim kullanıcısı', u.unit, u.active ? 'Açık' : 'Kapalı']))),
       ...section('Kişiler', table(['Ad soyad', 'Görev'], rows.map((r) => [r.name, r.title]))),
-      ...section('Kayıt defteri', table(['Zaman', 'Kim', 'Ne yaptı', 'Ayrıntı', 'Birim'], log.map((l) => [when(l.at), l.user, l.action, l.detail, l.unit]))));
+      ...section('Kayıt defteri', table(['Zaman', 'Kim', 'Ne yaptı', 'Ayrıntı', 'Birim'], log.map((l) => [stamp(l.at), l.user, l.action, l.detail, l.unit]))));
   }
 
   const title = `${org.name || 'Emanet'} kayıtları, ${day(today)}`;
