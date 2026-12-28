@@ -33,3 +33,6 @@ Toplu onay, sebep yazarak geri çevirme, bekleme alanı göstergesi, süresi dol
 2. Telefona bildirim: yöneticiye yeni dosya, birime ay sonu hatırlatması.
 3. Yıl sonu faaliyet raporu (birim birim PDF).
 4. Başka camilere satış: çoklu kurum desteği, marka ve alan adı kontrolü, Google marka doğrulaması, veri koruma metinleri (UK GDPR; fotoğraflarda çocuk olabilir).
+
+## Veri kaybına karşı
+- Geri alınamayan işlemlerden önce uyarı gösterilir. "Kayıtları indir" (`public/export.js`) hesabın görebildiği kayıtları tek HTML dosyasına yazar; yalnız mevcut okuma çağrılarını kullanır. Dosyaların kendisi (fotoğraf, video) dahil değildir; içe aktarma ve şifre kurtarma yoktur.

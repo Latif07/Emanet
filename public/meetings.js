@@ -119,7 +119,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
       h('button', { class: 'btn', onclick: () => printMinute(m, S.org) }, 'PDF / Yazdır'),
       isAdmin() ? h('button', { class: 'btn bad', onclick: async () => {
-        const yes = await choose('Tutanak silinsin mi?', 'Tutanak ve kararları kimse göremez.', [[true, 'Sil', 'bad'], [false, 'Vazgeç']]);
+        const yes = await choose('Tutanak silinsin mi?', 'Tutanak ve kararları kimse göremez; uygulamadan geri alınamaz. Kopyası gerekiyorsa önce Vazgeç deyip "PDF / Yazdır" ile kaydedin.', [[true, 'Sil', 'bad'], [false, 'Vazgeç']]);
         if (!yes) return;
         try { await call(`/admin/minutes/${id}/delete`, { body: { rev: m.rev } }); dropDraft(id); toast('Tutanak silindi.'); go('minutes', null, { replace: true }); } catch (err) { toast(err.message); again(); }
       } }, 'Tutanağı sil') : null,
@@ -399,7 +399,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
         ...(step > 1 ? [h('button', { type: 'button', class: 'btn flat', onclick: back }, 'Geri dön')] : []),
         saved,
         h('button', { type: 'button', class: 'btn flat bad', onclick: async () => {
-          if (!await ask('Taslak silinsin mi?', 'Taslağı sil')) return;
+          if (!await ask('Taslak silinsin mi? Yalnız bu telefonda duruyor; geri alınamaz.', 'Taslağı sil')) return;
           sent = true; dropDraft(id); leaveTo(leave(), id ? 'minute' : 'minutes', id);
         } }, 'Taslağı sil'));
       scrollTo(0, keepPlace === true ? y : 0);
