@@ -259,7 +259,7 @@ try {
   });
   await t('kararlar: herkes görür, tutanaktan başka hiçbir şey sızmaz', async () => {
     const other = await decisions(veli); assert.equal(other.length, 2); [d1, d2] = other.map((d) => d.id);
-    assert.deepEqual(Object.keys(other[0]).sort(), ['date', 'done', 'due', 'id', 'owner', 'text', 'unit']);
+    assert.deepEqual(Object.keys(other[0]).sort(), ['date', 'done', 'due', 'id', 'num', 'owner', 'text', 'unit']);
     assert.equal(other[0].text, 'İSKELE kurulacak', 'dated decisions first'); assert.equal(other[0].unit, unit[0].name);
     assert.ok(!JSON.stringify(other).includes('GİZLİ')); assert.ok(!JSON.stringify(other).includes(m1));
     for (const w of ['GİZLİ', 'gizlinot', 'Ayşe', '%']) assert.equal((await decisions(veli, '?q=' + encodeURIComponent(w))).length, 0, w);
@@ -458,6 +458,7 @@ try {
     d1('--file', 'migrations/0006_orgs.sql');
     d1('--file', 'migrations/0007_invites.sql');
     d1('--file', 'migrations/0008_platform.sql');
+    d1('--file', 'migrations/0009_numbers.sql');
     const q = (sqlText) => JSON.parse(d1('--json', '--command', sqlText))[0].results;
     assert.deepEqual(q('SELECT DISTINCT org_id FROM units UNION SELECT org_id FROM users UNION SELECT org_id FROM files UNION SELECT org_id FROM minutes UNION SELECT org_id FROM roster'), [{ org_id: 1 }]);
     assert.deepEqual(q('SELECT COUNT(*) n FROM files f JOIN units u ON u.id=f.unit_id'), [{ n: 1 }]);

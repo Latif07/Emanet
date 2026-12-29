@@ -568,3 +568,24 @@ test('kurucu hesabı korunur; şifre değişince sıfırlama bağlantısı ölü
   await w.admin.ok(`/admin/users/${id}/password`, { body: { key: key('yeni') } });
   assert.equal((await w.client().j('/reset/info', { body: { token } })).s, 403);
 });
+
+test('onaylanan karar kurum ve yıl içinde numara alır; numara değişmez ve tekrar verilmez', async () => {
+  const w = await world();
+  const make = async (texts) => {
+    const id = crypto.randomUUID();
+    await w.admin.ok('/minutes', { body: { id, unit: 1, date: '2026-01-10', agenda: 'x', decisions: texts.map((t) => ({ text: t })) } });
+    return { id, get: async () => (await w.admin.ok('/minutes/' + id)).minute };
+  };
+  const a = await make(['bir', 'iki']);
+  assert.deepEqual((await a.get()).decisions.map((d) => d.num), ['', ''], 'not before approval');
+  await w.admin.ok(`/admin/minutes/${a.id}/approve`, { body: { rev: (await a.get()).rev } });
+  assert.deepEqual((await a.get()).decisions.map((d) => d.num), ['2026/1', '2026/2']);
+  // drop the second, add another: the kept one keeps its number, the new one gets the next
+  let m = await a.get();
+  await w.admin.ok('/minutes/' + a.id, { body: { rev: m.rev, unit: 1, date: m.date, agenda: 'x', decisions: [{ id: m.decisions[0].id, text: 'bir', num: '1999/9' }, { text: 'üç' }] } });
+  assert.deepEqual((await a.get()).decisions.map((d) => d.num), ['2026/1', '2026/3']);
+  const b = await make(['dört']);
+  await w.admin.ok(`/admin/minutes/${b.id}/approve`, { body: { rev: (await b.get()).rev } });
+  assert.deepEqual((await b.get()).decisions.map((d) => d.num), ['2026/4']);
+  assert.deepEqual((await w.admin.ok('/decisions?q=2026/3')).decisions.map((d) => d.text), ['üç']);
+});

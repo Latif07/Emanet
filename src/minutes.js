@@ -55,7 +55,7 @@ async function read(env, user, id) {
     minute: {
       ...summary(m), rev: m.rev, board: !!m.board, lesson: m.lesson, attendance: m.attendance ? JSON.parse(m.attendance) : [], attendees: m.attendees, agenda: m.agenda, notes: m.notes, decidedBy: m.decided_name, decidedAt: m.decided_at,
       canEdit: canEdit(user, m), canDecide: isAdmin(user) && m.status === 'pending', canMark: m.status === 'approved' && sameUnit(user, m),
-      decisions: (await decisionsOf(env, id)).map((d) => ({ id: d.id, text: d.text, owner: d.owner, due: d.due, done: !!d.done, unit: d.unit_id, unitName: d.unit_name })),
+      decisions: (await decisionsOf(env, id)).map((d) => ({ id: d.id, text: d.text, owner: d.owner, due: d.due, done: !!d.done, unit: d.unit_id, unitName: d.unit_name, num: d.num })),
     },
   });
 }
@@ -132,15 +132,34 @@ function writeDecisions(env, user, minuteId, rev, decisions, old) {
     return {
       id: was ? d.id : crypto.randomUUID(), text: d.text, owner: d.owner, due: d.due, done: d.done ? 1 : 0, search: fold(`${d.text}\n${d.owner}`),
       unit: d.unit === undefined ? was?.unit_id ?? null : d.unit,
+      num: was?.num || '', // given by the server only
       at: !d.done ? null : was?.done ? was.done_at : Date.now(), by: !d.done ? null : was?.done ? was.done_by : user.id,
     };
   });
   const won = 'EXISTS (SELECT 1 FROM minutes WHERE id=?1 AND rev=?2)';
   return [
     env.DB.prepare(`DELETE FROM decisions WHERE minute_id=?1 AND ${won}`).bind(minuteId, rev),
-    env.DB.prepare(`INSERT INTO decisions(id,minute_id,pos,text,owner,due,done,done_at,done_by,search,unit_id)
-      SELECT value->>'id', ?1, key, value->>'text', value->>'owner', value->>'due', value->>'done', value->>'at', value->>'by', value->>'search', value->>'unit'
+    env.DB.prepare(`INSERT INTO decisions(id,minute_id,pos,text,owner,due,done,done_at,done_by,search,unit_id,num)
+      SELECT value->>'id', ?1, key, value->>'text', value->>'owner', value->>'due', value->>'done', value->>'at', value->>'by', value->>'search', value->>'unit', value->>'num'
       FROM json_each(?3) WHERE ${won}`).bind(minuteId, rev, JSON.stringify(rows)),
+  ];
+}
+
+/**
+ * Gives a number (year/sequence within the organisation) to each decision of an approved minute that has none yet.
+ * Meant to run in the same batch as the write that approved or changed the minute; does nothing unless that write (rev) went through.
+ */
+function numberDecisions(env, minuteId, rev) {
+  const org = orgOf(env);
+  const year = '(SELECT substr(meeting_date,1,4) FROM minutes WHERE id=?1)';
+  return [
+    env.DB.prepare(`UPDATE decisions SET num=r.num FROM (
+        SELECT id, ${year} || '/' || (COALESCE((SELECT last FROM decision_seq WHERE org_id=?3 AND year=${year}),0) + row_number() OVER (ORDER BY pos)) num
+        FROM decisions WHERE minute_id=?1 AND num='' AND EXISTS (SELECT 1 FROM minutes WHERE id=?1 AND rev=?2 AND status='approved')) r
+      WHERE decisions.id=r.id`).bind(minuteId, rev, org),
+    env.DB.prepare(`INSERT INTO decision_seq(org_id,year,last)
+        SELECT ?2, substr(num,1,4), MAX(CAST(substr(num,6) AS INTEGER)) FROM decisions WHERE minute_id=?1 AND num<>'' GROUP BY substr(num,1,4)
+        ON CONFLICT(org_id,year) DO UPDATE SET last=MAX(last,excluded.last)`).bind(minuteId, org),
   ];
 }
 
@@ -176,6 +195,7 @@ async function update(env, user, id, b) {
     env.DB.prepare(`UPDATE minutes SET unit_id=?, meeting_date=?, attendees=?, agenda=?, notes=?, attendance=?, lesson=?, status=?, rev=?, updated_at=?, reject_reason=NULL
       WHERE id=? AND rev=?`).bind(unit, f.date, f.attendees, f.agenda, f.notes, attendance, lesson, status, rev, Date.now(), id, m.rev),
     ...writeDecisions(env, user, id, rev, f.decisions, old),
+    ...numberDecisions(env, id, rev),
   ]);
   if (!upd.meta.changes) fail(409, STALE, { code: 'stale' });
   await log(env, user, 'tutanak düzenledi', { unit, detail: f.date }).run();
@@ -205,8 +225,12 @@ export async function minuteAdminRoute(env, user, id, action, b) {
   if (b.rev !== m.rev) fail(409, STALE, { code: 'stale' });
   const approve = action === 'approve';
   const reason = approve ? null : field(b.reason, 300, 'Sebep') || fail(400, 'Geri çevirme sebebini yazın.');
-  const r = await env.DB.prepare("UPDATE minutes SET status=?, reject_reason=?, decided_by=?, decided_at=?, rev=? WHERE id=? AND rev=? AND status='pending'")
-    .bind(approve ? 'approved' : 'rejected', reason, user.id, Date.now(), randomHex(16), id, m.rev).run(); // new rev: an edit in flight cannot undo this
+  const rev = randomHex(16); // new rev: an edit in flight cannot undo this
+  const [r] = await env.DB.batch([
+    env.DB.prepare("UPDATE minutes SET status=?, reject_reason=?, decided_by=?, decided_at=?, rev=? WHERE id=? AND rev=? AND status='pending'")
+      .bind(approve ? 'approved' : 'rejected', reason, user.id, Date.now(), rev, id, m.rev),
+    ...numberDecisions(env, id, rev),
+  ]);
   if (!r.meta.changes) fail(409, STALE, { code: 'stale' });
   await log(env, user, approve ? 'tutanak onayladı' : 'tutanak geri çevirdi', { unit: m.unit_id, detail: m.meeting_date + (reason ? `: ${reason}` : '') }).run();
   return json({ ok: true });
@@ -231,17 +255,17 @@ async function decisionList(env, user, q) {
     const { results } = await env.DB.prepare('SELECT id,name FROM units WHERE org_id=?').bind(orgOf(env)).all();
     const units = results.filter((u) => fold(u.name).includes(word)).map((u) => +u.id);
     // instr, not LIKE: D1 refuses LIKE patterns over 50 bytes, which Turkish text reaches quickly
-    where.push(`(instr(d.search, ?)>0${units.length ? ` OR ${UNIT_OF} IN (${units.join(',')})` : ''})`);
-    args.push(word);
+    where.push(`(instr(d.search, ?)>0 OR d.num=?${units.length ? ` OR ${UNIT_OF} IN (${units.join(',')})` : ''})`);
+    args.push(word, word);
   }
   const skip = Math.floor(Math.max(0, +q.get('skip') || 0));
   const order = done ? 'd.done_at DESC' : "(d.due='') ASC, d.due ASC, m.meeting_date DESC";
-  const { results } = await env.DB.prepare(`SELECT d.id,d.text,d.owner,d.due,d.done,d.minute_id,d.unit_id own_unit,m.unit_id,m.meeting_date,n.name unit_name
+  const { results } = await env.DB.prepare(`SELECT d.id,d.num,d.text,d.owner,d.due,d.done,d.minute_id,d.unit_id own_unit,m.unit_id,m.meeting_date,n.name unit_name
     FROM decisions d JOIN minutes m ON m.id=d.minute_id JOIN units n ON n.id=${UNIT_OF}
     WHERE ${where.join(' AND ')} ORDER BY ${order}, d.id LIMIT ${PAGE + 1} OFFSET ${skip}`).bind(...args).all();
   return json({
     decisions: results.slice(0, PAGE).map((d) => ({
-      id: d.id, text: d.text, owner: d.owner, due: d.due, done: !!d.done, unit: d.unit_name, date: d.meeting_date,
+      id: d.id, num: d.num, text: d.text, owner: d.owner, due: d.due, done: !!d.done, unit: d.unit_name, date: d.meeting_date,
       ...(canMark(user, d) ? { canMark: true } : {}),
       // The link only for those who may read the whole minute
       ...(sameUnit(user, d) ? { minute: d.minute_id } : {}),

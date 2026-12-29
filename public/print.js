@@ -42,7 +42,7 @@ export function printView(m, status, org) {
     h('tr', { class: 'blank' }, cell('no'), cell('body'), cell('who')),
   ]);
   const decided = banded('karar', ['KARAR'], (m.decisions.length ? m.decisions : [{ text: '', owner: '' }])
-    .map((d, i) => item(i, decisionText(d.text), [d.unitName, ...lines(d.owner)].filter(Boolean).join('\n'))));
+    .map((d, i) => item(i, decisionText(d.num ? `${d.num} · ${d.text}` : d.text), [d.unitName, ...lines(d.owner)].filter(Boolean).join('\n'))));
   const info = banded('info', ['NO', 'BİLGİLENDİRME'], notes.map((t, i) => item(i, [t])));
 
   const body = h('td', {}, top, head, people, h('div', { class: m.board ? 'newpage' : '' }, topics), decided, info);
