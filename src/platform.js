@@ -57,6 +57,7 @@ async function remove(env, me, id) {
   await env.DB.batch([
     `DELETE FROM decisions WHERE minute_id IN (SELECT id FROM minutes WHERE org_id=?)`,
     'DELETE FROM minutes WHERE org_id=?',
+    'DELETE FROM decision_seq WHERE org_id=?',
     'DELETE FROM thumbs WHERE file_id IN (SELECT id FROM files WHERE org_id=?)',
     'DELETE FROM files WHERE org_id=?',
     `DELETE FROM sessions WHERE user_id IN (${users})`,

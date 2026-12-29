@@ -32,14 +32,21 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       : d.due ? ['calendar', dayName(d.due, S.today)] : ['calendar', 'Son tarih yok'];
     return h('div', { class: 'when' }, icon(name), text);
   }
+  /** Opens WhatsApp with the reminder written; the person chooses whom to send it to. Nothing is sent by the app. */
+  const remind = (d, unit) => {
+    const text = [`Hatırlatma${S.org.name ? ` (${S.org.name})` : ''}`, `${d.num ? `Karar ${d.num}: ` : ''}${d.text}`, unit && `Birim: ${unit}`, d.owner && `Sorumlu: ${who(d.owner)}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join('\n');
+    return h('a', { class: 'link', href: `https://wa.me/?text=${encodeURIComponent(text)}`, target: '_blank', rel: 'noopener noreferrer' }, "WhatsApp'ta hatırlat", icon('next'));
+  };
+  const numberLine = (d) => d.num ? h('div', { class: 'small' }, `Karar ${d.num}`) : null;
   function decisionCard(d, reload) {
     const late = !d.done && d.due && d.due < S.today;
     return h('article', { class: `dec ${late ? 'red' : ''} ${d.done ? 'was' : ''}` },
-      h('div', { class: 'in' }, whenLine(d, late),
+      h('div', { class: 'in' }, whenLine(d, late), numberLine(d),
         h('p', { class: 'text what' }, d.text),
         h('div', { class: 'soft' }, [who(d.owner), d.unit].filter(Boolean).join(' · ')),
         h('div', { class: 'small' }, [`Toplantı: ${shortDay(d.date)}`, d.due && (late || d.done) && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
-        d.minute ? h('button', { class: 'link', onclick: () => go('minute', d.minute) }, 'Tutanağı aç', icon('next')) : null),
+        d.minute ? h('button', { class: 'link', onclick: () => go('minute', d.minute) }, 'Tutanağı aç', icon('next')) : null,
+        d.canMark && !d.done ? remind(d, d.unit) : null),
       d.canMark ? markButton(d, reload) : null);
   }
   const markButton = (d, reload) => h('button', { class: `mark ${d.done ? 'undo' : ''}`, onclick: async (e) => {
@@ -112,9 +119,10 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       section('Yoklama', m.attendance.filter((r) => r.name).map((r) => `${{ y: '✓', n: '-', '': '·' }[r.mark]} ${r.name}${r.title ? ` (${r.title})` : ''}`).join('\n')),
       section(m.attendance.length ? 'Misafirler' : 'Katılanlar', m.attendees), section('Gündem', m.agenda), section('Notlar', m.notes),
       m.decisions.length ? h('h2', {}, 'Kararlar') : null,
-      ...m.decisions.map((d) => h('article', { class: 'dec' }, h('div', { class: 'in' }, h('p', { class: 'text what' }, d.text),
+      ...m.decisions.map((d) => h('article', { class: 'dec' }, h('div', { class: 'in' }, numberLine(d), h('p', { class: 'text what' }, d.text),
         h('div', { class: 'soft' }, [d.unitName && `Birim: ${d.unitName}`, d.owner && `Sorumlu: ${who(d.owner)}`, d.due && `Son tarih: ${day(d.due)}`].filter(Boolean).join(' · ')),
-        h('span', { class: `tag ${d.done ? 'approved' : 'pending'}` }, d.done ? 'Yapıldı' : 'Açık')),
+        h('span', { class: `tag ${d.done ? 'approved' : 'pending'}` }, d.done ? 'Yapıldı' : 'Açık'),
+        m.canMark && !d.done && m.status === 'approved' ? remind(d, d.unitName) : null),
         m.canMark ? markButton(d, again) : null)),
       m.canEdit ? h('button', { class: `btn ${m.status === 'rejected' ? 'main' : ''}`, onclick: () => go('write', id) }, m.status === 'rejected' ? 'Düzelt ve yeniden gönder' : 'Düzenle') : null,
       h('button', { class: 'btn', onclick: () => printMinute(m, S.org) }, 'PDF / Yazdır'),

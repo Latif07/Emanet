@@ -36,7 +36,7 @@ const section = (title, ...content) => [h('h2', {}, title), ...content];
 const part = (title, value) => value ? [h('h4', {}, title), h('p', {}, value)] : [];
 
 const decisionTable = (list, unitOf) => table(['Karar', 'Birim', 'Sorumlu', 'Son tarih', 'Durum'],
-  list.map((d) => [d.text, unitOf(d), d.owner.split('\n').join(', '), d.due && day(d.due), d.done ? 'Yapıldı' : 'Açık']));
+  list.map((d) => [d.num ? `${d.num} · ${d.text}` : d.text, unitOf(d), d.owner.split('\n').join(', '), d.due && day(d.due), d.done ? 'Yapıldı' : 'Açık']));
 
 const minuteArticle = (m, lesson) => h('article', {},
   h('h3', {}, `${m.unit}, ${day(m.date)}`),
