@@ -179,6 +179,7 @@ function modal(...content) {
 function accountDialog() {
   const d = modal(h('h2', {}, S.me.name), h('p', { class: 'soft' }, [S.me.title, S.me.unit, S.me.username].filter(Boolean).join(', ')), h('h3', {}, 'Şifre değiştir'), S.me.owner ? noReset() : null, passwordForm(() => d.close()),
     h('button', { class: 'btn', onclick: () => { d.close(); go('backup'); } }, 'Kayıtları indir veya sil'),
+    h('button', { class: 'btn', onclick: () => { d.close(); window.ltFeedback(); } }, 'Yorum yaz'),
     h('button', { class: 'btn', onclick: async () => {
       if (uploader.busy() && !await ask('Yükleme sürüyor. Çıkarsanız yarım kalır.', 'Çıkış yap')) return;
       await call('/logout', { body: {} }); history.replaceState(null, '', '/'); location.reload();
