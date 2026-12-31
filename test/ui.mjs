@@ -475,6 +475,27 @@ try {
     await as('yonetici');
   });
 
+  await t('yorum: boş gönderilmez, gitmezse yazı durur, giden yorumda uygulama adı vardır', async () => {
+    const sent = []; let status = 403;
+    await page.route('https://firestore.googleapis.com/**', (r) => { sent.push(r.request().postDataJSON().writes[0].update.fields); return r.fulfill({ status, json: {}, headers: { 'access-control-allow-origin': '*' } }); });
+    await btn('Hesap').click(); await inDialog('Yorum yaz').click();
+    await page.click('.lt-fb .fb-go');
+    assert.match(await page.textContent('.lt-fb .fb-say'), /Önce/);
+    assert.equal(sent.length, 0);
+    await page.fill('.lt-fb textarea', 'Deneme yorumu');
+    await page.click('.lt-fb .fb-go');
+    await page.waitForSelector('.lt-fb .fb-say.bad');
+    assert.equal(await page.inputValue('.lt-fb textarea'), 'Deneme yorumu'); // kept when sending fails
+    status = 200;
+    await page.click('.lt-fb .fb-go');
+    await page.waitForSelector('.lt-fb .fb-say.good');
+    assert.deepEqual([sent.at(-1).app.stringValue, sent.at(-1).text.stringValue], ['Emanet', 'Deneme yorumu']);
+    await page.click('.lt-fb .fb-x');
+    assert.equal(await page.locator('.lt-fb').count(), 0);
+    await page.unroute('https://firestore.googleapis.com/**');
+    await flush();
+  });
+
   await t('uyarılar: bekleyen dosya varken Drive hesabı değiştirme sorulur', async () => {
     const id = '20000000-0000-0000-0000-000000000000';
     sql("INSERT INTO files(org_id,id,unit_id,user_id,name,mime,size,hash,note,event_date,status,created_at) SELECT 1,?,unit_id,user_id,'bekleyen.txt','text/plain',5,'h','','2025-01-01','pending',? FROM files LIMIT 1", id, Date.now());
