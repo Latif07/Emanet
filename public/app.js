@@ -121,7 +121,7 @@ async function start() {
   // Someone else signing in on the same page (expired session) must not inherit cached screens or the upload queue
   if (signedIn && signedIn !== r.user.id) {
     // empty first: a "leave page?" prompt would let the previous person's uploads carry on under the new account
-    uploader.clear(); approving = null;
+    uploader.clear(); approving = null; await sharedStore.clear();
     history.replaceState(null, '', '/'); return location.reload();
   }
   signedIn = r.user.id;
@@ -129,6 +129,12 @@ async function start() {
   if (S.me.mustChange) return gate('Yeni şifre belirleyin', 'İlk girişte size verilen şifreyi değiştirin.', passwordForm(start));
   const g = new URLSearchParams(location.search).get('google');
   const home = { tab: 'home', arg: null, d: 0 };
+  const shared = new URLSearchParams(location.search).get('paylas');
+  if (shared) {
+    cur = home; history.replaceState(cur, '', '/');
+    if (shared !== 'tamam') toast(shared === 'bos' ? 'Paylaşılan dosya boş görünüyor.' : 'Paylaşılan dosya alınamadı. Uygulamayı bir kez açıp yeniden paylaşın.');
+    else if (!isAdmin() || S.org.setupDone) return go('upload');
+  }
   if (g) {
     cur = home; history.replaceState(cur, '', '/'); toast(g === 'ok' ? 'Google Drive bağlandı.' : g);
     return isAdmin() && !S.org.setupDone ? go('wizard', '4') : go('settings');
@@ -182,7 +188,7 @@ function accountDialog() {
     h('button', { class: 'btn', onclick: () => { d.close(); window.ltFeedback(); } }, 'Yorum yaz'),
     h('button', { class: 'btn', onclick: async () => {
       if (uploader.busy() && !await ask('Yükleme sürüyor. Çıkarsanız yarım kalır.', 'Çıkış yap')) return;
-      await call('/logout', { body: {} }); history.replaceState(null, '', '/'); location.reload();
+      await call('/logout', { body: {} }); await sharedStore.clear(); history.replaceState(null, '', '/'); location.reload();
     } }, 'Çıkış yap'), h('button', { class: 'btn', onclick: () => d.close() }, 'Kapat'));
 }
 
@@ -274,12 +280,28 @@ async function uploadPage() {
     return h('label', { class: `choose ${cls}` }, h('span', { class: 'bubble' }, icon(iconName)), h('span', {}, h('b', {}, title), h('small', {}, sub)), input);
   };
   queueBox = h('div', { class: 'stack' }); drawQueue();
+  const details = (text) => h('details', {}, h('summary', {}, icon('pencil'), h('span', { class: 'grow' }, 'Açıklama veya tarih ekle'), icon('plus')), h('div', { class: 'stack' }, h('label', {}, 'Açıklama', note), h('label', {}, 'Faaliyet tarihi', date), h('p', { class: 'soft' }, text)));
+  // Files that came from the phone's Share menu wait here until they are sent or dropped.
+  const shared = (await sharedStore.list().catch(() => [])).filter((s) => !uploader.items.some((i) => i.key === s.key));
+  if (shared.length) {
+    return [h('h1', {}, 'Dosya yükle'), queueBox,
+      h('h2', {}, `${shared.length} dosya paylaştınız`),
+      h('div', { class: 'list' }, ...shared.map(({ file }) => h('div', { class: 'item' }, h('div', { class: 'body' }, h('div', { class: 'name' }, file.name), h('div', { class: 'meta' }, size(file.size)))))),
+      units ? question(1, 'Hangi birim için?') : null, units, details('Gönderdiğiniz tüm dosyalara yazılır.'),
+      h('button', { class: 'btn main wide', onclick: () => {
+        if (units && !unit) return chooseUnit();
+        uploader.add(shared.map((s) => s.file), { note: note.value, date: date.value || S.today, unit: unit || undefined }, (n) => ({ key: shared[n].key, settled: () => sharedStore.remove(shared[n].key).catch(() => {}) }));
+        render();
+      } }, 'Gönder'),
+      h('button', { class: 'btn wide', onclick: async () => { for (const s of shared) await sharedStore.remove(s.key); toast('Vazgeçildi, dosyalar gönderilmedi.'); render(); } }, 'Vazgeç'),
+      h('p', { class: 'soft center' }, 'Yönetici onaylayınca arşive girer.')];
+  }
   return [h('h1', {}, 'Dosya yükle'), queueBox,
     units ? question(1, 'Hangi birim için?') : null, units,
     question(units ? 2 : null, 'Ne göndereceksiniz?'),
     source('t2', 'camera', 'Fotoğraf çek', 'Kamerayı açar', { accept: 'image/*', capture: 'environment', 'aria-label': 'Fotoğraf çek' }),
     source('t1', 'folder', 'Telefondan seç', 'Fotoğraf, video veya rapor. Birden çok seçebilirsiniz.', { multiple: true, 'aria-label': 'Telefondan seç' }),
-    h('details', {}, h('summary', {}, icon('pencil'), h('span', { class: 'grow' }, 'Açıklama veya tarih ekle'), icon('plus')), h('div', { class: 'stack' }, h('label', {}, 'Açıklama', note), h('label', {}, 'Faaliyet tarihi', date), h('p', { class: 'soft' }, 'Dosyaları seçmeden önce doldurun; seçtiğiniz tüm dosyalara yazılır.'))),
+    details('Dosyaları seçmeden önce doldurun; seçtiğiniz tüm dosyalara yazılır.'),
     h('p', { class: 'soft center' }, 'Seçince gönderim başlar. Yönetici onaylayınca arşive girer.')];
 }
 function drawQueue() {
@@ -591,4 +613,5 @@ async function settingsPage() {
   h('div', { class: 'stack' }, h('h2', {}, 'Bekleme alanı'), h('progress', { max: o.limit, value: o.used, 'aria-label': 'Bekleme alanı doluluğu' }), h('p', { class: 'soft' }, `${size(o.used)} dolu, sınır ${size(o.limit)}. Onay bekleyen dosyalar caminin Drive hesabında, Emanet / Bekleyen klasöründe durur. Dosyalar onaylanınca yer açılır.`))];
 }
 addEventListener('beforeunload', (e) => { if (uploader.busy() || approving || exporting) e.preventDefault(); });
+navigator.serviceWorker?.register('/sw.js').catch(() => {}); // the Share menu needs it; everything else works without
 start();
