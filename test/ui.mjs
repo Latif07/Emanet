@@ -167,6 +167,7 @@ try {
 
   const phone = () => page.locator('input[type=file][aria-label="Telefondan seç"]');
   const finished = () => page.locator('h2', { hasText: 'Yükleme bitti' }).waitFor({ timeout: 20000 });
+  const managerNote = async () => { const u = new URL(await page.getByRole('link', { name: "Yöneticiye WhatsApp'la bildir" }).getAttribute('href')); assert.equal(u.host, 'wa.me'); return u.searchParams.get('text'); };
   const clearQueue = () => btn('Listeyi temizle').click();
   await t('yükleme: fotoğraf, açıklama ve önizleme Drive\'a gider', async () => {
     await home(); await tile('Dosya yükle'); await head('Dosya yükle');
@@ -174,6 +175,7 @@ try {
     await phone().setInputFiles(image('program.png')); await finished();
     const row = db.prepare("SELECT * FROM files WHERE name='program.png'").get();
     assert.deepEqual([row.status, row.note, row.has_thumb], ['pending', 'Yıl sonu programı', 1]);
+    const note = await managerNote(); assert.match(note, /^Onay bekliyor/); assert.match(note, /1 yeni dosya/); assert.ok(note.includes(new URL(page.url()).origin)); assert.ok(!/program|Yıl sonu/.test(note), 'no file details leave the app');
     await clearQueue(); assert.ok(await page.locator('h2', { hasText: 'Yükleme bitti' }).isHidden());
   });
 
@@ -330,6 +332,7 @@ try {
     await page.getByRole('button', { name: '1. kararı değiştir' }).click(); await step(2); await back(); await step(3);
     await page.goBack(); await step(2); await page.goForward(); await step(3);
     await btn('Onaya gönder').click(); await toast('Tutanak onaya gönderildi.'); await head('toplantısı'); await seen('Yönetici onaylayınca yayınlanır.');
+    assert.match(await managerNote(), /toplantısının tutanağı/);
     assert.equal(minute('Ali gündemi').status, 'pending');
   });
 

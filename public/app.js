@@ -1,5 +1,5 @@
 import { Uploader } from './upload.js';
-import { call, deriveKey, h, size, when, day, toast, ask, kind, icon, row, question, picker } from './lib.js';
+import { call, deriveKey, h, size, when, day, toast, ask, kind, icon, row, question, picker, tellManager } from './lib.js';
 import { meetingPages } from './meetings.js';
 import { buildExport, saveFile } from './export.js';
 
@@ -285,14 +285,14 @@ async function uploadPage() {
 function drawQueue() {
   if (!queueBox) return;
   const q = uploader.items; queueBox.hidden = !q.length; if (!q.length) return queueBox.replaceChildren();
-  const left = q.filter((i) => !['done', 'skipped'].includes(i.state)).length;
+  const left = q.filter((i) => !['done', 'skipped'].includes(i.state)).length, sent = q.filter((i) => i.state === 'done').length;
   queueBox.replaceChildren(h('h2', {}, left ? `${left} dosya yükleniyor` : 'Yükleme bitti'),
     h('p', { class: 'soft' }, left ? 'Bitene kadar uygulama açık kalsın. İnternet koparsa kaldığı yerden sürer.' : 'Dosyalar yönetici onayına gönderildi.'),
     h('div', { class: 'list' }, ...q.map((i) => h('div', { class: 'item' }, h('div', { class: 'body' }, h('div', { class: 'name' }, i.file.name),
       h('div', { class: 'meta' }, i.state === 'error' ? i.error : `${size(i.file.size)}, ${{ wait: 'sırada', hash: 'hazırlanıyor', send: `%${Math.floor(i.progress * 100)}`, offline: 'internet bekleniyor', done: 'gönderildi', skipped: 'vazgeçildi' }[i.state]}`),
       ['send', 'offline'].includes(i.state) ? h('progress', { value: i.progress, max: 1, 'aria-label': i.file.name }) : null),
     i.state === 'error' ? h('button', { class: 'btn', onclick: () => uploader.retry(i) }, 'Tekrar dene') : null))),
-    ...(left ? [] : [h('button', { class: 'btn', onclick: () => uploader.clear() }, 'Listeyi temizle')]));
+    ...(left ? [] : [sent && !isAdmin() ? tellManager(S, `${sent} yeni dosya`) : null, h('button', { class: 'btn', onclick: () => uploader.clear() }, 'Listeyi temizle')].filter(Boolean)));
 }
 
 /* ---------- dosya listesi ---------- */
