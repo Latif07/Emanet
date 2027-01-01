@@ -225,6 +225,7 @@ async function homePage() {
       tile('t4', 'folder', 'Arşiv', 'Tutanak ve dosyalar', 'archive')),
     isAdmin() ? row('sliders', 'Rapor ve yönetim', () => go('manage')) : null,
     isAdmin() && !jobs ? row('done', 'Onay bekleyen iş yok', () => go('review'), { cls: 'plain' }) : null,
+    h('lt-foot', {}),
   ];
 }
 async function archivePage() {

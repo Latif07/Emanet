@@ -517,6 +517,21 @@ try {
     await as('yonetici');
   });
 
+  await t('uygulama olarak ekle: önce adımlar, tarayıcı sorabiliyorsa onun sorusu; altta yapanın adı', async () => {
+    await page.goto(new URL('/', page.url()).href); await page.waitForSelector('lt-foot .add');
+    assert.match(await page.locator('lt-foot .by').textContent(), /Yapan: LT Digital/);
+    await page.click('lt-foot .add');
+    assert.equal(await page.locator('lt-foot dialog li').count(), 3);
+    await page.click('lt-foot dialog button');
+    await page.waitForSelector('lt-foot dialog', { state: 'detached' });
+    await page.evaluate(() => { const e = new Event('beforeinstallprompt', { cancelable: true }); e.prompt = async () => { window.asked = (window.asked || 0) + 1; }; e.userChoice = Promise.resolve({}); dispatchEvent(e); });
+    await page.click('lt-foot .add');
+    assert.equal(await page.evaluate(() => window.asked), 1);
+    assert.equal(await page.locator('lt-foot dialog').count(), 0);
+    await page.evaluate(() => dispatchEvent(new Event('appinstalled')));
+    assert.equal(await page.locator('lt-foot .add').count(), 0); // nothing left to add
+  });
+
   await t('yorum: boş gönderilmez, gitmezse yazı durur, giden yorumda uygulama adı vardır', async () => {
     const sent = []; let status = 403;
     await page.route('https://firestore.googleapis.com/**', (r) => { sent.push(r.request().postDataJSON().writes[0].update.fields); return r.fulfill({ status, json: {}, headers: { 'access-control-allow-origin': '*' } }); });
