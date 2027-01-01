@@ -3,6 +3,8 @@
 import { test, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
 import worker from '../src/index.js';
 import { lastEvening, localParts, seal, unseal, sameText, cleanName, hmac } from '../src/util.js';
 import { d1, openDb, vars } from './local.mjs';
@@ -588,4 +590,53 @@ test('onaylanan karar kurum ve yıl içinde numara alır; numara değişmez ve t
   await w.admin.ok(`/admin/minutes/${b.id}/approve`, { body: { rev: (await b.get()).rev } });
   assert.deepEqual((await b.get()).decisions.map((d) => d.num), ['2026/4']);
   assert.deepEqual((await w.admin.ok('/decisions?q=2026/3')).decisions.map((d) => d.text), ['üç']);
+});
+
+/* ---------- public/sw.js: files from the phone's Share menu ---------- */
+/** The service worker in a context of its own, with an in-memory Cache API. full: how many files fit before the phone is full. */
+function phone({ full = Infinity } = {}) {
+  const boxes = new Map(), listeners = {}, origin = 'https://emanet.test';
+  const caches = {
+    has: async (n) => boxes.has(n), delete: async (n) => boxes.delete(n),
+    open: async (n) => {
+      if (!boxes.has(n)) boxes.set(n, new Map());
+      const box = boxes.get(n), path = (k) => new URL(k.url || k, origin).pathname;
+      return {
+        put: async (k, r) => { if (box.size >= full) throw new Error('QuotaExceededError'); box.set(path(k), r); },
+        match: async (k) => box.get(path(k))?.clone(), delete: async (k) => box.delete(path(k)),
+        keys: async () => [...box.keys()].map((k) => ({ url: origin + k })),
+      };
+    },
+  };
+  const ctx = vm.createContext({ caches, Response: class extends Response { static redirect(u, s) { return Response.redirect(new URL(u, origin), s); } }, File, URL, Date, location: { origin },
+    skipWaiting: () => 'skipped', clients: { claim: () => 'claimed' }, addEventListener: (n, f) => { listeners[n] = f; } });
+  ctx.self = ctx;
+  const run = (name) => { const file = new URL(`../public${name}`, import.meta.url); vm.runInContext(readFileSync(file, 'utf8'), ctx, { filename: file.href }); };
+  ctx.importScripts = run; run('/sw.js');
+  /** The worker's answer, or null when it leaves the request to the network. */
+  const fetch = async (path, init) => { let given = null; listeners.fetch({ request: new Request(new URL(path, origin), init), respondWith: (r) => { given = r; } }); return given && (await given).headers.get('location').replace(origin, ''); };
+  return { fetch, listeners, store: ctx.sharedStore };
+}
+const sharedForm = (...files) => { const f = new FormData(); for (const [name, body, type] of files) f.append('files', new File([body], name, { type })); return { method: 'POST', body: f }; };
+
+test('paylaşılan dosyalar adı ve türüyle sırayla bekler; silinen ve süresi geçen kalmaz', async () => {
+  const p = phone();
+  assert.equal(await p.fetch('/paylas', sharedForm(['gezi günü.jpg', 'bir', 'image/jpeg'], ['not.txt', 'iki', 'text/plain'])), '/?paylas=tamam');
+  const list = [...await p.store.list()];
+  assert.deepEqual(list.map(({ file }) => [file.name, file.type, file.size]), [['gezi günü.jpg', 'image/jpeg', 3], ['not.txt', 'text/plain', 3]]);
+  await p.store.remove(list[0].key); assert.deepEqual([...await p.store.list()].map((s) => s.file.name), ['not.txt']);
+  const now = Date.now; Date.now = () => now() + 25 * 3600e3;
+  try { assert.equal((await p.store.list()).length, 0); } finally { Date.now = now; }
+  await p.store.clear(); assert.equal((await p.store.list()).length, 0);
+});
+
+test('paylaşım alınamazsa söylenir ve yarım liste kalmaz; başka hiçbir istek değiştirilmez', async () => {
+  const p = phone({ full: 1 });
+  assert.equal(await p.fetch('/paylas', sharedForm(['a.txt', 'a', 'text/plain'], ['b.txt', 'b', 'text/plain'])), '/?paylas=hata');
+  assert.equal((await p.store.list()).length, 0, 'all or nothing');
+  assert.equal(await p.fetch('/paylas', { method: 'POST', body: 'form değil' }), '/?paylas=hata');
+  assert.equal(await p.fetch('/paylas', sharedForm(['bos.txt', '', 'text/plain'])), '/?paylas=bos');
+  for (const [path, init] of [['/'], ['/paylas'], ['/api/files', { method: 'POST', body: '{}' }], ['https://baska.test/paylas', { method: 'POST' }]]) assert.equal(await p.fetch(path, init), null, path);
+  assert.equal(p.listeners.install(), 'skipped');
+  let waited; p.listeners.activate({ waitUntil: (x) => { waited = x; } }); assert.equal(waited, 'claimed');
 });

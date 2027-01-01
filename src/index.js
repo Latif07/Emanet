@@ -608,6 +608,8 @@ async function cleanup(env) {
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
+    // The phone's Share menu; normally answered on the phone by public/sw.js
+    if (req.method === 'POST' && url.pathname === '/paylas') return Response.redirect(`${url.origin}/?paylas=hata`, 303);
     if (!url.pathname.startsWith('/api/')) return env.ASSETS.fetch(req);
     try { return await route(req, env, url); } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...e.extra }, e.status);

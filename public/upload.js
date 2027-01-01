@@ -26,13 +26,14 @@ export class Uploader {
   constructor(draw) { this.#draw = draw; }
   busy() { return this.items.some((i) => ['wait', 'hash', 'send', 'offline'].includes(i.state)); }
   clear() { this.items = []; this.#draw(); }
-  add(files, meta) { this.items.push(...files.map((file) => ({ file, meta, state: 'wait', progress: 0 }))); this.#run(); }
+  /** settled(): called once the file needs no further sending (uploaded, or skipped as a duplicate). */
+  add(files, meta, extra = () => ({})) { this.items.push(...files.map((file, n) => ({ ...extra(n), file, meta, state: 'wait', progress: 0 }))); this.#run(); }
   retry(i) { i.state = 'wait'; this.#run(); }
   async #run() {
     this.#draw(); if (this.#running) return; this.#running = true;
     try { this.#lock = await navigator.wakeLock?.request('screen'); } catch { /* ekran kilidi desteklenmiyor */ }
     for (let i; (i = this.items.find((x) => x.state === 'wait'));) {
-      try { await this.#one(i); } catch (e) { i.state = 'error'; i.error = e.message; }
+      try { await this.#one(i); await i.settled?.(); } catch (e) { i.state = 'error'; i.error = e.message; }
       this.#draw();
     }
     this.#running = false; this.#dupAll = null; this.#lock?.release().catch(() => {}); this.#lock = null;

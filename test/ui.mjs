@@ -229,6 +229,45 @@ try {
     await page.reload(); await head('Dosya yükle');
   });
 
+  await t('telefonun Paylaş menüsünden gelen dosyalar sorulur, gönderilir, vazgeçilir, bir günde silinir', async () => {
+    // What Android does when Emanet is picked in the Share menu: a form with the files is posted to /paylas.
+    const share = async (...files) => {
+      await page.evaluate(() => navigator.serviceWorker.ready.then(() => navigator.serviceWorker.controller || new Promise((r) => navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }))));
+      await flush();
+      await Promise.all([page.waitForURL((u) => !u.search), page.evaluate((list) => {
+        const box = new DataTransfer(); for (const [name, type, body] of list) box.items.add(new File([body], name, { type }));
+        const input = Object.assign(document.createElement('input'), { type: 'file', name: 'files', multiple: true }); input.files = box.files;
+        const form = Object.assign(document.createElement('form'), { method: 'POST', action: '/paylas', enctype: 'multipart/form-data' }); form.append(input); document.body.append(form); form.submit();
+      }, files)]);
+    };
+    const waiting = () => page.evaluate(() => sharedStore.list().then((l) => l.length));
+    const sentOnce = (name) => count(`files WHERE name='${name}' AND status='pending'`);
+    await home(); await share(['gezi günü.txt', 'text/plain', 'paylaşılan bir'], ['liste.txt', 'text/plain', 'paylaşılan iki']);
+    await head('Dosya yükle'); await seen('2 dosya paylaştınız'); await seen('gezi günü.txt');
+    if (process.env.SHOT) await page.screenshot({ path: process.env.SHOT });
+    assert.equal(sentOnce('gezi günü.txt'), 0, 'nothing is sent before the person says so');
+    await page.getByText('Açıklama veya tarih ekle').click(); await field('Açıklama', 'Paylaşımdan');
+    await btn('Gönder').click(); await finished();
+    assert.deepEqual([sentOnce('gezi günü.txt'), sentOnce('liste.txt'), await waiting()], [1, 1, 0]);
+    assert.equal(db.prepare("SELECT note FROM files WHERE name='liste.txt'").get().note, 'Paylaşımdan'); await clearQueue();
+
+    await share(['yanlis.txt', 'text/plain', 'istemeden']); await seen('1 dosya paylaştınız'); await btn('Vazgeç').click(); await toast('gönderilmedi');
+    await phone().waitFor({ state: 'attached' }); assert.deepEqual([sentOnce('yanlis.txt'), await waiting()], [0, 0]);
+
+    await share(['bos.txt', 'text/plain', '']); await toast('boş görünüyor');
+    await page.goto('/?paylas=hata'); await toast('alınamadı');
+
+    await share(['eski.txt', 'text/plain', 'dünden']); await seen('1 dosya paylaştınız');
+    await page.evaluate(async () => { const now = Date.now(); Date.now = () => now + 25 * 3600e3; window.left = (await sharedStore.list()).length; });
+    assert.equal(await page.evaluate(() => window.left), 0, 'a day later it is gone');
+
+    await share(['cikis.txt', 'text/plain', 'çıkışta']); await seen('1 dosya paylaştınız'); await home();
+    await btn('Hesap').click(); await flush(); await inDialog('Çıkış yap').click(); await head('Emanet');
+    assert.equal(await waiting(), 0, 'signing out leaves no file behind'); await as('ali');
+    assert.equal((await fetch(`${B}/paylas`, { method: 'POST', redirect: 'manual' })).headers.get('location'), `${B}/?paylas=hata`);
+    await tile('Dosya yükle'); await head('Dosya yükle');
+  });
+
   await t('dosyalar: liste, arama, süzgeç, önizleme, silme', async () => {
     await page.locator('input[type=file][aria-label="Fotoğraf çek"]').setInputFiles(image('kamera.png')); await finished();
     await phone().setInputFiles([{ name: 'gezi.mp4', mimeType: 'video/mp4', buffer: Buffer.from('video-deneme') }, { name: 'rapor.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-deneme') }, { name: 'ses.mp3', mimeType: 'audio/mpeg', buffer: Buffer.from('ses') }, { name: 'liste', mimeType: '', buffer: Buffer.from('abc') }]);
