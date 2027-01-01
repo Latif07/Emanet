@@ -73,3 +73,8 @@ export function picker(label, choices, selected, onpick) {
   }, v === current ? icon('check') : i ? icon(i) : null, h('span', {}, l))));
   draw(selected); return box;
 }
+
+/** Opens WhatsApp with a short note for the manager; the person picks the chat and sends it. The app sends nothing itself. */
+export const tellManager = (S, what) => h('a', { class: 'btn', target: '_blank', rel: 'noopener noreferrer',
+  href: `https://wa.me/?text=${encodeURIComponent([`Onay bekliyor${S.org.name ? ` (${S.org.name})` : ''}`, S.me.unit && `Birim: ${S.me.unit}`, what, location.origin].filter(Boolean).join('\n'))}` },
+  "Yöneticiye WhatsApp'la bildir");

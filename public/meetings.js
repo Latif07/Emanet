@@ -1,5 +1,5 @@
 /* "Toplantılar": open decisions, minutes, writing, approval and printing. The server decides who may do what. */
-import { call, h, day, when, toast, ask, choose, icon, question, picker } from './lib.js';
+import { call, h, day, when, toast, ask, choose, icon, question, picker, tellManager } from './lib.js';
 import { printView, printMinute } from './print.js';
 
 const STATUS = { pending: 'Onay bekliyor', approved: 'Onaylandı', rejected: 'Geri çevrildi' };
@@ -109,7 +109,7 @@ export function meetingPages({ S, go, leaveTo, modal, form, field, view, setView
       h('div', { class: 'row' }, h('span', { class: 'soft grow' }, `${day(m.date)} · Yazan: ${m.user}`), statusTag(m.status)),
       m.decidedBy && m.status !== 'pending' ? h('p', { class: 'soft' }, `${m.status === 'approved' ? 'Onaylayan' : 'Geri çeviren'}: ${m.decidedBy}, ${when(m.decidedAt)}`) : null,
       m.reason ? h('div', { class: 'note bad' }, h('h2', {}, 'Geri çevirme sebebi'), h('p', { class: 'text' }, m.reason)) : null,
-      m.status === 'pending' && !m.canDecide ? h('div', { class: 'note' }, h('p', {}, 'Yönetici onaylayınca yayınlanır.')) : null,
+      m.status === 'pending' && !m.canDecide ? h('div', { class: 'note stack' }, h('p', {}, 'Yönetici onaylayınca yayınlanır.'), isAdmin() ? null : tellManager(S, `${day(m.date)} toplantısının tutanağı`)) : null,
       m.canDecide ? h('div', { class: 'row' }, h('button', { class: 'btn ok grow', onclick: async (e) => {
         e.currentTarget.disabled = true;
         try { await call(`/admin/minutes/${id}/approve`, { body: { rev: m.rev } }); toast('Tutanak onaylandı.'); } catch (err) { toast(err.message); }
