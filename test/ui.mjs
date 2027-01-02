@@ -549,6 +549,19 @@ try {
     assert.deepEqual([sent.at(-1).app.stringValue, sent.at(-1).text.stringValue], ['Emanet', 'Deneme yorumu']);
     await page.click('.lt-fb .fb-x');
     assert.equal(await page.locator('.lt-fb').count(), 0);
+    // The phone's Back closes only the window: the page behind stays
+    const before = await page.evaluate(() => [location.href, document.querySelector('h1, h2')?.textContent].join());
+    await page.evaluate(() => ltFeedback()); await page.waitForSelector('.lt-fb textarea');
+    await page.evaluate(() => history.back()); await page.waitForSelector('.lt-fb', { state: 'detached' });
+    assert.equal(await page.evaluate(() => [location.href, document.querySelector('h1, h2')?.textContent].join()), before);
+    // Without internet the message stays and nothing is sent; a tap outside closes the window
+    const count = sent.length;
+    await page.evaluate(() => { ltFeedback(); Object.defineProperty(navigator, 'onLine', { value: false, configurable: true }); });
+    await page.fill('.lt-fb textarea', 'Sonra gidecek'); await page.click('.lt-fb .fb-go');
+    assert.match(await page.textContent('.lt-fb .fb-say.bad'), /İnternet/);
+    assert.equal(sent.length, count);
+    await page.evaluate(() => { delete navigator.onLine; document.querySelector('.lt-fb').click(); });
+    assert.equal(await page.locator('.lt-fb').count(), 0);
     await page.unroute('https://firestore.googleapis.com/**');
     await flush();
   });
